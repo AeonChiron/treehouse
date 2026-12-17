@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: treehouse
+    runtime: node
+    plan: free
+    buildCommand: cd server && npm install
+    startCommand: node server/server.mjs
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SITE_PASSWORD
+        sync: false

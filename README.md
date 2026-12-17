@@ -20,3 +20,7 @@ ANTHROPIC_API_KEY=your-key npm start
 Then open http://localhost:8787. OpenAI and Gemini are optional: set `OPENAI_API_KEY` or `GEMINI_API_KEY` to turn them on.
 
 Never put API keys in these files or commit them.
+
+## Put it online (Render)
+
+`render.yaml` sets up a free Render web service. On Render choose New, then Blueprint, pick this repo, and fill in `ANTHROPIC_API_KEY` and `SITE_PASSWORD`. The password stops strangers from using the site and spending your AI credit. The free plan sleeps after 15 idle minutes, so the first visit after that takes about a minute to wake.

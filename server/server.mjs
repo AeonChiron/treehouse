@@ -5,7 +5,9 @@
 // Keys (set the ones you have):  ANTHROPIC_API_KEY  OPENAI_API_KEY  GEMINI_API_KEY
 // Optional model overrides per tier (quick | default | complex), e.g. OPENAI_MODEL_COMPLEX=...
 // Run: cd server && npm install && npm start   -> http://localhost:8787
+// Optional: SITE_PASSWORD=... locks the whole site behind a password (any user name works).
 import http from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,8 +77,21 @@ const CALL = { claude: callClaude, openai: callOpenAI, gemini: callGemini };
 const available = () => Object.keys(CALL).filter(p => p === 'claude' ? true : !!process.env[{ openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY' }[p]]);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png' };
 
+const LOCK = process.env.SITE_PASSWORD || '';
+const unlocked = (h = '') => {
+  if (!h.startsWith('Basic ')) return false;
+  const pass = Buffer.from(h.slice(6), 'base64').toString().split(':').slice(1).join(':');
+  const a = createHash('sha256').update(pass).digest(), b = createHash('sha256').update(LOCK).digest();
+  return timingSafeEqual(a, b);
+};
+
 http.createServer(async (req, res) => {
   const send = (code, body, type = 'application/json') => { res.writeHead(code, { 'Content-Type': type }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+  // Optional lock: set SITE_PASSWORD and the browser asks for it before showing anything.
+  if (LOCK && !unlocked(req.headers.authorization)) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="TreeHouse", charset="UTF-8"', 'Content-Type': 'text/plain' });
+    return res.end('Password needed');
+  }
   try {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'POST' && url.pathname === '/api/ai') {
