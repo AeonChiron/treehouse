@@ -8,7 +8,7 @@
 // Optional: SITE_PASSWORD=... locks the whole site behind a password (any user name works).
 import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
@@ -85,6 +85,29 @@ const unlocked = (h = '') => {
   return timingSafeEqual(a, b);
 };
 
+// Update button: downloads the newest app files from the GitHub repo's main branch and swaps them in.
+// Off on hosts that redeploy from GitHub by themselves (Render), or with ALLOW_UPDATE=no.
+const REPO = process.env.TREEHOUSE_REPO || 'AeonChiron/treehouse';
+const UPDATE_FILES = ['index.html', 'app.js', 'library.js', 'README.md', 'server/server.mjs', 'server/package.json'];
+async function update() {
+  if (process.env.RENDER || process.env.ALLOW_UPDATE === 'no') return [403, { error: 'This copy updates itself from GitHub' }];
+  const got = [];
+  for (const f of UPDATE_FILES) {
+    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/main/${f}`, { cache: 'no-store' });
+    if (!r.ok) return [502, { error: `Couldn't download ${f} (${r.status})` }];
+    got.push([f, Buffer.from(await r.arrayBuffer())]);
+  }
+  let restart = false;
+  for (const [f, buf] of got) {
+    const dest = path.join(APP, f);
+    const old = await readFile(dest).catch(() => null);
+    if (old && old.equals(buf)) continue;
+    if (f.startsWith('server/')) restart = true;
+    await writeFile(dest + '.new', buf); await rename(dest + '.new', dest);
+  }
+  return [200, { ok: true, restart }];
+}
+
 http.createServer(async (req, res) => {
   const send = (code, body, type = 'application/json') => { res.writeHead(code, { 'Content-Type': type }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
   // Optional lock: set SITE_PASSWORD and the browser asks for it before showing anything.
@@ -103,6 +126,7 @@ http.createServer(async (req, res) => {
       const t = ['quick', 'default', 'complex'].includes(tier) ? tier : 'default';
       return send(200, { text: await CALL[provider](clean, t, !!json) });
     }
+    if (req.method === 'POST' && url.pathname === '/api/update') return send(...await update());
     if (url.pathname === '/config.js') {
       return send(200, `window.GP_CONFIG=${JSON.stringify({ mode: 'server', endpoint: '/api/ai', providers: available(), default: process.env.DEFAULT_PROVIDER || 'claude' })};`, TYPES['.js']);
     }

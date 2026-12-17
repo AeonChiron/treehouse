@@ -102,15 +102,25 @@ const libPts = L => L.p.map(x => x[0] + ` [${L.sources[x[1]]?.t || 'source'}]`).
 /* ================= AI provider layer ================= */
 const CFG = Object.assign({ endpoint: '/api/ai', providers: ['claude', 'openai', 'gemini'] }, window.GP_CONFIG || {});
 const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
+const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences, no text before or after it.';
+/* each visitor's own key, per AI; kept only in this browser */
+const KEYS = {
+  claude: { store: 'gp.anthropicKey', ph: 'sk-ant-...', where: 'https://platform.claude.com/docs/en/get-api-key', whereT: 'Get a Claude key' },
+  openai: { store: 'gp.openaiKey', ph: 'sk-...', where: 'https://platform.openai.com/api-keys', whereT: 'Get a ChatGPT (OpenAI) key' },
+  gemini: { store: 'gp.geminiKey', ph: 'AIza...', where: 'https://aistudio.google.com/apikey', whereT: 'Get a Gemini key' }
+};
 const AI = {
   inClaude: () => !!sample,
   hosted: () => !sample && CFG.mode === 'server',
   // On a plain static site (GitHub Pages) each visitor uses their own Claude API key, kept only in their browser.
   byok: () => !sample && CFG.mode !== 'server',
-  key() { try { return localStorage.getItem('gp.anthropicKey') || ''; } catch (e) { return ''; } },
-  setKey(k) { try { k ? localStorage.setItem('gp.anthropicKey', k) : localStorage.removeItem('gp.anthropicKey'); } catch (e) {} },
+  key(p = AI.provider()) { try { return localStorage.getItem(KEYS[p].store) || ''; } catch (e) { return ''; } },
+  setKey(k, p = AI.provider()) { try { k ? localStorage.setItem(KEYS[p].store, k) : localStorage.removeItem(KEYS[p].store); } catch (e) {} },
   ready() { return DEMO || this.inClaude() || this.hosted() || (this.byok() && !!this.key()); },
   async direct(messages, tier, json) {
+    const p = this.provider();
+    if (p === 'openai') return this.openai(messages, tier, json);
+    if (p === 'gemini') return this.gemini(messages, tier, json);
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': this.key(), 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
@@ -121,7 +131,23 @@ const AI = {
     if (d.stop_reason === 'refusal') throw { code: 'refusal', message: 'Claude declined this request' };
     return (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
   },
-  provider() { if (this.inClaude()) return 'claude'; let p = null; try { p = localStorage.getItem('gp.provider'); } catch (e) {} return CFG.providers.includes(p) ? p : (CFG.default || 'claude'); },
+  // ChatGPT and Gemini with the visitor's own key, straight from the browser. Model names match server.mjs; change both together.
+  async openai(messages, tier, json) {
+    const r = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openai') },
+      body: JSON.stringify({ model: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.2-astra' }[tier] || 'gpt-6.2-sol', reasoning: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, input: [...(json ? [{ role: 'developer', content: JSON_ONLY }] : []), ...messages] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
+    return (d.output || []).flatMap(o => o.content || []).map(c => c.text || '').join('');
+  },
+  async gemini(messages, tier, json) {
+    const m = { quick: 'gemini-3.8-flash', default: 'gemini-3.8-flash', complex: 'gemini-4-argon' }[tier] || 'gemini-3.8-flash';
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.key('gemini') },
+      body: JSON.stringify({ ...(json ? { systemInstruction: { parts: [{ text: JSON_ONLY }] } } : {}), contents: messages.map(x => ({ role: x.role === 'assistant' ? 'model' : 'user', parts: [{ text: x.content }] })) }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw { code: r.status === 400 && /key/i.test(d?.error?.message || '') || r.status === 401 || r.status === 403 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
+    return (d.candidates?.[0]?.content?.parts || []).map(x => x.text || '').join('');
+  },
+  provider() { if (this.inClaude()) return 'claude'; let p = null; try { p = localStorage.getItem('gp.provider'); } catch (e) {} return (this.byok() ? Object.keys(KEYS) : CFG.providers).includes(p) ? p : (CFG.default || 'claude'); },
   setProvider(p) { try { localStorage.setItem('gp.provider', p); } catch (e) {} },
   async server(messages, tier, json) {
     const r = await fetch(CFG.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: this.provider(), tier, json, messages }) });
@@ -273,9 +299,10 @@ function fail(e, retry) {
   const no = e && (e.code === 'no_claude' || e.code === 'not_granted' || e.code === 'bad_key');
   const kb = no && AI.byok();
   V.innerHTML = `<div class="screen"><div class="lobby"><div class="stage">${guide()}</div></div><div class="card"><h2>${no ? 'I need an AI to think this through.' : `I couldn’t reach ${PROVIDERS[AI.provider()]} just now.`}</h2>
-  <p class="soft">${kb ? (e.code === 'bad_key' ? 'That Claude API key didn’t work. Check it and paste it again.' : 'Paste your Claude API key to start. It stays in this browser only and is sent straight to Claude, nowhere else. You pay Anthropic for what you use.') : no ? 'Open this app inside Claude and allow it to use Claude when asked. On its own website, the app needs its server running.' : 'Your answers are saved. Let’s try again.'}</p>
+  <p class="soft">${kb ? (e.code === 'bad_key' ? `That ${PROVIDERS[AI.provider()]} key didn’t work. Check it and paste it again.` : `Connect an AI to start: paste your own ${PROVIDERS[AI.provider()]} key, or switch AI below. It stays in this browser only and goes straight to ${PROVIDERS[AI.provider()]}, nowhere else. You pay them for what you use. <a href="${KEYS[AI.provider()].where}" target="_blank" rel="noopener">${KEYS[AI.provider()].whereT}</a> · <button class="link" id="swAI" style="min-height:0;padding:0">Switch AI</button>`) : no ? 'Open this app inside Claude and allow it to use Claude when asked. On its own website, the app needs its server running.' : 'Your answers are saved. Let’s try again.'}</p>
   ${kb ? keyBox() : ''}
   <div class="row"><button class="btn" id="retry">${kb ? 'Save and continue' : 'Try again'}</button><a class="btn line sm" href="#demo" id="demo">See a demo</a></div></div></div>`;
+  if ($('#swAI')) $('#swAI').onclick = aiSettings;
   $('#retry').onclick = () => { if (kb) { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v); } retry(); };
   $('#demo').onclick = () => setTimeout(() => location.reload(), 50);
 }
@@ -307,17 +334,27 @@ async function listPlans() {
   el.innerHTML = `<div class="card flat" style="text-align:left"><h3>Your other plans</h3><div class="tiles">${items.map((p, k) => `<div class="tile" role="button" tabindex="0" data-p="${k}"><b>${h(p.title)}</b><span>Open</span></div>`).join('')}</div></div>`;
   el.querySelectorAll('[data-p]').forEach(c => c.onclick = () => { try { save(); S = JSON.parse(items[+c.dataset.p].json); if (!S.convo) throw 0; go(S.plan ? 'home' : 'lobby'); } catch (e) { toast('That plan was made with an older version.'); } });
 }
-const keyBox = () => `<input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." value="${h(AI.key())}" style="width:100%;margin:10px 0;padding:12px 14px;border-radius:12px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit">
-  <p class="fine">Get a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.</p>`;
+const keyBox = (p = AI.provider()) => `<input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="${KEYS[p].ph}" value="${h(AI.key(p))}" style="width:100%;margin:10px 0;padding:12px 14px;border-radius:12px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit">
+`;
 function aiSettings() {
-  const cur = AI.provider(), locked = AI.inClaude() || !AI.hosted();  // on a static site only Claude (with the visitor's key) is available
-  sheet(`<h2>Which AI thinks for you</h2><p class="soft">The council, plan and guide work the same way with each one.</p>
-  <div class="opts">${CFG.providers.map(p => `<button class="opt ${p === cur ? 'on' : ''}" data-prov="${p}" ${locked && p !== 'claude' ? 'disabled style="opacity:.45"' : ''}><span class="ic">${icon('spark')}</span><span><b>${h(PROVIDERS[p])}</b><small>${locked && p !== 'claude' ? 'When the app runs on its own website' : p === cur ? 'In use' : 'Tap to switch'}</small></span></button>`).join('')}</div>
-  ${AI.byok() ? `<h3 style="margin-top:16px">Your Claude API key</h3><p class="soft">Kept in this browser only and sent straight to Claude.</p>${keyBox()}<div class="row"><button class="btn sm" id="saveKey">Save key</button>${AI.key() ? '<button class="btn line sm" id="clearKey">Remove key</button>' : ''}</div>` : ''}
-  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app can only use Claude.' : AI.byok() ? 'On this website the app uses Claude with your own key.' : 'Switching starts with your next step.'}</p>`);
-  if ($('#saveKey')) $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); AI.setKey(v); closeSheet(); toast(v ? 'Key saved in this browser' : 'Key removed'); render(); };
-  if ($('#clearKey')) $('#clearKey').onclick = () => { AI.setKey(''); closeSheet(); toast('Key removed'); render(); };
-  $$('[data-prov]').forEach(b => b.onclick = () => { if (b.disabled) return; AI.setProvider(b.dataset.prov); closeSheet(); toast('Now using ' + PROVIDERS[b.dataset.prov]); render(); });
+  const cur = AI.provider(), byok = AI.byok(), locked = AI.inClaude();
+  const list = byok ? Object.keys(KEYS) : CFG.providers;
+  sheet(`<h2>Which AI thinks for you</h2><p class="soft">${byok ? 'Connect your own key for Claude, ChatGPT or Gemini. Keys stay in this browser only and go straight to that AI. You pay them for what you use.' : 'The council, plan and guide work the same way with each one.'}</p>
+  <div class="opts">${list.map(p => { const on = byok && AI.key(p); return `<button class="opt ${p === cur ? 'on' : ''}" data-prov="${p}" ${locked && p !== 'claude' ? 'disabled style="opacity:.45"' : ''}><span class="ic">${icon(on ? 'check' : 'spark')}</span><span><b>${h(PROVIDERS[p])}</b><small>${locked && p !== 'claude' ? 'Inside Claude, only Claude' : byok ? (on ? (p === cur ? 'Connected · in use' : 'Connected · tap to use') : 'Not connected · tap to connect') : p === cur ? 'In use' : 'Tap to switch'}</small></span></button>`; }).join('')}</div>
+  <div id="conn"></div>
+  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app runs on your Claude account. No key needed.' : byok ? 'Simplest: open TreeHouse inside Claude, where no key is needed.' : 'Switching starts with your next step.'}</p>`);
+  const connect = p => {
+    $('#conn').innerHTML = `<h3 style="margin-top:16px">Connect ${h(PROVIDERS[p])}</h3><p class="small soft"><a href="${KEYS[p].where}" target="_blank" rel="noopener">${h(KEYS[p].whereT)}</a>, then paste it here.</p>${keyBox(p)}<div class="row"><button class="btn sm" id="saveKey">Connect</button>${AI.key(p) ? '<button class="btn line sm" id="clearKey">Disconnect</button>' : ''}</div>`;
+    $('#apikey').focus();
+    $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v, p); AI.setProvider(p); closeSheet(); toast(PROVIDERS[p] + ' connected'); render(); };
+    if ($('#clearKey')) $('#clearKey').onclick = () => { AI.setKey('', p); closeSheet(); toast(PROVIDERS[p] + ' disconnected'); render(); };
+  };
+  $$('[data-prov]').forEach(b => b.onclick = () => {
+    if (b.disabled) return; const p = b.dataset.prov;
+    if (byok && !AI.key(p)) { $$('[data-prov]').forEach(x => x.classList.toggle('on', x === b)); return connect(p); }
+    AI.setProvider(p); closeSheet(); toast('Now using ' + PROVIDERS[p]); render();
+  });
+  if (byok && AI.key(cur)) { const m = document.createElement('button'); m.className = 'link'; m.textContent = 'Change or remove the ' + PROVIDERS[cur] + ' key'; m.onclick = () => connect(cur); $('#conn').before(m); }
 }
 
 /* ================= conversation screen ================= */
@@ -1164,6 +1201,49 @@ const DEMO_TEXT = {
   critic: '1. A busy work month eats the evenings. Fix: a 10-minute minimum run that still counts.\n2. Legs get sore from growing too fast. Fix: repeat a week instead of moving up.\n3. Boredom by week 6. Fix: a new route each stage.'
 };
 
+/* ================= update: is there a newer TreeHouse on GitHub? =================
+   Compares each app file's git blob hash with the repo's main branch (one GitHub API call), so no version
+   number has to be bumped by hand. On a downloaded copy the local server swaps in the new files; on the
+   website (GitHub Pages) a refresh is enough. Inside Claude the artifact is always current, so no check runs. */
+const REPO = CFG.repo || 'AeonChiron/treehouse';
+const UPD_FILES = ['index.html', 'app.js', 'library.js'];
+const UPD = { state: 'idle', changed: [] };
+async function blobSha(txt) {
+  const b = new TextEncoder().encode(txt), head = new TextEncoder().encode('blob ' + b.length + '\0'), all = new Uint8Array(head.length + b.length);
+  all.set(head); all.set(b, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+async function checkUpdate() {
+  if (DEMO || AI.inClaude() || !window.crypto?.subtle || UPD.state !== 'idle') return;
+  UPD.state = 'checking';
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/git/trees/main?recursive=1`, { cache: 'no-store' });
+    if (!r.ok) throw 0;
+    const tree = Object.fromEntries(((await r.json()).tree || []).map(t => [t.path, t.sha]));
+    const changed = [];
+    for (const f of UPD_FILES) { if (!tree[f]) continue; const t = (await (await fetch(f, { cache: 'no-store' })).text()).replace(/\r\n/g, '\n'); if (await blobSha(t) !== tree[f]) changed.push(f); }
+    UPD.changed = changed; UPD.state = changed.length ? 'ready' : 'current';
+  } catch (e) { UPD.state = 'off'; }
+  if (UPD.state === 'ready') drawUpdate();
+}
+function drawUpdate() {
+  if (UPD.state !== 'ready' || $('#updBar')) return;
+  document.body.insertAdjacentHTML('beforeend', `<div id="updBar" class="updbar" role="status"><span>${icon('spark')}<b>A new version of TreeHouse is ready.</b></span><span class="row" style="gap:8px"><button class="btn sm" id="updGo">Update</button><button class="link" id="updNo" style="min-height:0">Later</button></span></div>`);
+  $('#updNo').onclick = () => $('#updBar').remove();
+  $('#updGo').onclick = runUpdate;
+}
+async function runUpdate() {
+  const b = $('#updGo'); b.disabled = true; b.textContent = 'Updating…';
+  try {
+    if (AI.hosted()) {
+      const r = await fetch('/api/update', { method: 'POST' }); const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw d.error || 'Update failed';
+      if (d.restart) { $('#updBar').innerHTML = `<span>${icon('check')}<b>Updated.</b> Close the TreeHouse window (or the terminal) and start it again to finish.</span>`; return; }
+    } else for (const f of UPD.changed) await fetch(f, { cache: 'reload' });
+    save(); location.reload();
+  } catch (e) { b.disabled = false; b.textContent = 'Try again'; toast('Couldn’t update: ' + (typeof e === 'string' ? e : 'check your connection')); }
+}
+
 /* ================= boot ================= */
 $('#brand').innerHTML = guide() + '<span class="hide-m">TreeHouse</span>';
 $('#brand').onclick = () => go('lobby');
@@ -1175,5 +1255,6 @@ render();
   try { db = await claude.use('db'); const u = await claude.use('user'); uid = u ? await u.id() : null; } catch (e) {}
   if (S.step === 'lobby') listPlans();
   if (S.step === 'home') render();
+  checkUpdate();
 })();
 }
