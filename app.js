@@ -60,7 +60,7 @@ const IC = {
   map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15', pencil: 'M4 20l4-1 11-11-3-3L5 16zM14 6l3 3', check: 'M4 12l5 5L20 6',
   wave: 'M3 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0', run: 'M13 4a2 2 0 100-.01M7 21l3-6 3 2v4M10 15l1-5 4 2 3-1M8 9l3-1', money: 'M3 7h18v10H3zM12 15a3 3 0 100-6 3 3 0 000 6z',
   home: 'M3 11l9-7 9 7v9H3zM9 20v-6h6v6', chat: 'M4 5h16v11H9l-5 4z', brain: 'M9 4a3 3 0 00-3 3 3 3 0 00-2 5 3 3 0 002 5 3 3 0 006 1V4M15 4a3 3 0 013 3 3 3 0 012 5 3 3 0 01-2 5 3 3 0 01-6 1',
-  question: 'M9 9a3 3 0 115 2c-1 1-2 1.5-2 3M12 18h.01', send: 'M4 12l16-8-6 16-2-7z'
+  question: 'M9 9a3 3 0 115 2c-1 1-2 1.5-2 3M12 18h.01', board: 'M4 4h6v16H4zM14 4h6v10h-6z', star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z', pie: 'M12 3a9 9 0 1 0 9 9h-9z', move: 'M5 12h14M15 8l4 4-4 4', send: 'M4 12l16-8-6 16-2-7z'
 };
 const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${IC[n] || IC.spark}"/></svg>`;
 
@@ -226,11 +226,11 @@ const FLOW = [
 ];
 
 /* ================= navigation ================= */
-const STEPI = { lobby: 0, talk: 1, read: 2, council: 3, options: 4, plan: 5, home: 6, library: 0 };
+const STEPI = { lobby: 0, talk: 1, read: 2, council: 3, options: 4, plan: 5, sched: 5.5, home: 6, library: 0 };
 function topbar() {
   $('#prog').style.width = (STEPI[S.step] || 0) / 6 * 100 + '%';
   const p = S.plan ? points() : 0; $('#pts').classList.toggle('show', !!S.plan); $('#ptsN').textContent = p;
-  V.classList.toggle('wide', ['home', 'plan', 'options', 'council'].includes(S.step));
+  V.classList.toggle('wide', ['home', 'plan', 'options', 'council', 'sched'].includes(S.step));
   $$('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
 }
 function go(step) { S.step = step; save(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
@@ -793,7 +793,7 @@ R.plan = () => {
   if ($('#allw')) $('#allw').onclick = e => { e.target.closest('.card').innerHTML = `<h3>Your weekly rhythm</h3>${rhythm()}`; };
   $('#tweak').onclick = tweak; $('#tw').onkeydown = e => { if (e.key === 'Enter') tweak(); };
   $('#back').onclick = () => go('options');
-  $('#cal').onclick = () => { go('home'); toast('Your calendar is ready'); };
+  $('#cal').onclick = () => go('sched');
 };
 /* code-side check of the job rule: a decision tied to a job is vetted by that job's owner only */
 function ownJobs(p) {
@@ -825,19 +825,22 @@ async function tweak() {
 /* ================= schedule, points ================= */
 function schedule() {
   const p = S.plan; if (!p) return [];
-  const out = []; let d = parseD(S.start || dkey(addD(today(), 1)));
+  const out = []; let d = parseD(S.start || dkey(addD(today(), 1))); const mode = S.sched?.mode || 'early';
   const dv = Av('days'), allowed = dv === 'varies' || !dv?.length ? [0, 1, 2, 3, 4, 5, 6] : dv;
   p.stages.forEach((st, si) => {
     const end = addD(d, Math.max(1, Math.round(st.days || 7))); let n = 0;
     if (scale() === 'day') { for (let x = new Date(d); x < end; x = addD(x, 1)) for (let b = 0; b < Math.max(1, st.per_day || 1); b++) out.push({ key: dkey(x) + '#' + b, date: dkey(x), si, n: n++, kind: 's', block: b }); }
-    else for (let w = new Date(d); w < end; w = addD(w, 7)) {
+    else { let wi = 0; for (let w = new Date(d); w < end; w = addD(w, 7), wi++) {
       const days = []; for (let x = new Date(w); x < end && x < addD(w, 7); x = addD(x, 1)) if (allowed.includes(x.getDay())) days.push(new Date(x));
       const per = Math.max(1, Math.min(st.per_week || 3, days.length));
-      days.forEach((x, k) => { if (k < per) out.push({ key: dkey(x), date: dkey(x), si, n: n++, kind: 's' }); else if (k === per && p.spare_days) out.push({ key: dkey(x) + '#spare', date: dkey(x), si, kind: 'spare' }); });
-    }
+      const pick = mode === 'early' ? days.map((_, k) => k).slice(0, per) : spreadIdx(days.length, per);
+      const spareK = p.spare_days ? (mode === 'early' ? (days.length > per ? per : -1) : days.findIndex((_, k) => !pick.includes(k) && k > pick[0])) : -1;
+      const wk = days.map(dkey);
+      days.forEach((x, k) => { const key = dkey(x); if (pick.includes(k)) out.push({ key, date: S.moves?.[key] || key, si, n: n++, wi, kind: 's', flex: mode === 'flex', wk }); else if (k === spareK) out.push({ key: key + '#spare', date: key, si, wi, kind: 'spare' }); });
+    } }
     d = end;
   });
-  return out;
+  return out.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
 }
 const actionOf = s => { const st = S.plan.stages[s.si]; return st.actions?.[s.n] || (st.normal?.steps || []).join(' → ') || st.aim; };
 function points() {
@@ -847,6 +850,49 @@ function points() {
 }
 function nextUp() { const t = dkey(today()); return schedule().find(s => s.kind === 's' && !S.log[s.key] && s.date >= t); }
 
+/* ================= schedule: how the plan sits in their week (Planning + Executive function councils) ================= */
+const SCHED = {
+  steady: { name: 'Same days, same time', icon: 'clock', line: 'Your sessions spread evenly over your days, always at the same moment.', why: 'The same time and place, again and again, is how a habit starts by itself.', by: ['wood', 'gollwitzer'], sys: 'Stable cues + if-then plans' },
+  early: { name: 'Early in the week', icon: 'bolt', line: 'Sessions first, the spare day at the end of the week.', why: 'If a day goes wrong, the week still has room. No catch-up pile.', by: ['flyvbjerg', 'michie'], sys: 'A buffer against plans that are too full' },
+  flex: { name: 'Weekly menu', icon: 'cal', line: 'Your sessions for the week, and you choose the day. Move any one with a tap.', why: 'Plan the week first, then the day. Good when your weeks change a lot.', by: ['newport'], sys: 'Planning at several time scales' }
+};
+const ANCHOR_T = { morning: '07:30', between: '12:30', evening: '19:00' };
+function schedPick() {
+  const st = Av('structure'), blk = S.a.block2?.v;
+  if (Av('days') === 'varies' || st === 'menu') return 'flex';
+  if (blk === 'time' || S.a.block?.com === 'opportunity') return 'early';
+  return 'steady';
+}
+function weekPreview(mode) {
+  const dv = Av('days'), allowed = dv === 'varies' || !dv?.length ? [1, 2, 3, 4, 5, 6, 0] : dv, per = Math.max(1, Math.min(S.plan?.stages?.[0]?.per_week || 3, allowed.length));
+  const order = [1, 2, 3, 4, 5, 6, 0], days = order.filter(d => allowed.includes(d));
+  const idx = mode === 'early' ? days.slice(0, per) : spreadIdx(days.length, per).map(i => days[i]);
+  const spare = S.plan?.spare_days ? days.find(d => !idx.includes(d) && (mode !== 'early' || days.indexOf(d) >= per)) : null;
+  return `<div class="wkp">${order.map(d => `<span class="${idx.includes(d) ? (mode === 'flex' ? 'fx' : 'on') : d === spare ? 'sp' : ''}">${DOW[d][0]}</span>`).join('')}</div>`;
+}
+const spreadIdx = (n, per) => Array.from({ length: per }, (_, k) => Math.floor(k * n / per));
+R.sched = () => {
+  if (!S.plan) return go('plan');
+  const rec = schedPick(), cur = S.sched?.mode || rec, time = S.sched?.time || ANCHOR_T[Av('anchor')] || '', view = S.sched?.view || ({ next: 'board', menu: 'week', detailed: 'month' }[Av('structure')] || 'board');
+  V.innerHTML = `<div class="screen"><div class="convo"><div class="turn g">${guide('is-happy')}<div class="bub">Your plan is ready${S.name ? ', ' + h(S.name) : ''}. Now let’s choose how it sits in your week. I marked the one I’d pick for you.</div></div></div>
+  <h2>How should your week look?</h2>
+  <div class="car">${Object.entries(SCHED).map(([k, o]) => `<button class="card optc schedc ${k === cur ? 'chosen' : ''} ${k === rec ? 'rec' : ''}" data-sm="${k}" aria-pressed="${k === cur}">
+    <div class="row between"><span class="ic" style="width:44px;height:44px;border-radius:15px;display:grid;place-items:center;background:var(--tint);color:var(--accent)">${icon(o.icon)}</span>${k === rec ? '<span class="tag hot">Our pick for you</span>' : ''}</div>
+    <h3 style="margin-top:10px">${h(o.name)}</h3><p class="small">${h(o.line)}</p>${weekPreview(k)}<p class="small soft">${h(o.why)}</p>
+    <div class="row" style="gap:8px"><div class="faces">${o.by.map(id => avatar(byId[id]?.name || id, 'sm')).join('')}</div><span class="fine">Vetted by ${h(o.by.map(id => byId[id]?.name || id).join(' + '))} · ${h(o.sys)}</span></div></button>`).join('')}</div>
+  <div class="card"><h3>Around what time?</h3><p class="small soft">Tied to your moment: ${h(A('anchor') || 'not set')}.</p>
+    <div class="row"><input type="time" id="stime" class="timei" value="${h(time)}" aria-label="Start time"><button class="btn line sm" id="notime">No set time</button></div></div>
+  <div class="card"><h3>How do you want to see it?</h3><div class="tabs" role="tablist">${CALV.filter(v => v[0] !== 'day' && v[0] !== 'year').map(([k, l]) => `<button class="${view === k ? 'on' : ''}" data-sv="${k}" role="tab">${l}</button>`).join('')}</div><p class="fine" style="margin-top:8px">You can switch any time.</p></div>
+  <div class="row between"><button class="link" id="back">← Back to the plan</button><button class="btn" id="mk">Build my calendar</button></div></div>`;
+  let mode = cur, v = view;
+  $$('[data-sm]').forEach(b => b.onclick = () => { mode = b.dataset.sm; $$('[data-sm]').forEach(x => { x.classList.toggle('chosen', x === b); x.setAttribute('aria-pressed', x === b); }); });
+  $$('[data-sv]').forEach(b => b.onclick = () => { v = b.dataset.sv; $$('[data-sv]').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#notime').onclick = () => { $('#stime').value = ''; };
+  $('#back').onclick = () => go('plan');
+  $('#mk').onclick = () => { const changed = S.sched?.mode && S.sched.mode !== mode; S.sched = { mode, time: $('#stime').value, view: v }; if (changed) S.moves = {}; S.view = v; go('home'); toast('Your calendar is ready'); };
+};
+const CALV = [['board', 'Board'], ['week', 'Week'], ['month', 'Month'], ['journey', 'Journey'], ['day', 'Day'], ['year', 'Year']];
+
 /* ================= home ================= */
 function greet() { const hr = new Date().getHours(); const n = S.name ? ', ' + S.name : ''; return (hr < 12 ? 'Morning' : hr < 18 ? 'Hi' : 'Evening') + n + '. Here’s the one thing that matters next.'; }
 R.home = () => {
@@ -854,7 +900,7 @@ R.home = () => {
   const sch = schedule(), t = dkey(today()), nx = nextUp(), st = nx ? S.plan.stages[nx.si] : null;
   const missed = sch.filter(s => s.kind === 's' && !S.log[s.key] && s.date < t && s.date >= dkey(addD(today(), -3))).length;
   const doneN = sch.filter(s => s.kind === 's' && S.log[s.key]).length, totalN = sch.filter(s => s.kind === 's').length;
-  const view = S.view || 'journey', curStage = nx ? nx.si : S.plan.stages.length - 1;
+  const view = S.view || 'board', curStage = nx ? nx.si : S.plan.stages.length - 1;
   const needExpand = st && !(st.actions?.length > nx.n) && nx.si > 0;
   V.innerHTML = `<div class="screen"><div class="convo"><div class="turn g">${guide(missed ? '' : 'is-happy')}<div class="bub">${missed ? 'Missed a day or two? That’s okay. No catch-up. Just this next one.' : greet()}</div></div></div>
   ${!S.log.starter && S.frame ? `<div class="card" style="background:var(--mintT)"><div class="eyebrow" style="color:var(--mint)">Today’s first step</div><h3>${h(S.frame.starter.text)}</h3><button class="btn sm" id="st0">I did it</button></div>` : ''}
@@ -864,14 +910,14 @@ R.home = () => {
     <div class="row" style="margin-top:12px"><button class="btn" id="go">Start · ${h(st.normal?.minutes)} min</button><button class="btn ghost sm" id="done">Done</button><button class="btn line sm" id="min">Did the ${h(st.minimum?.minutes || 5)}-min version</button></div>
     <details><summary>Bad-day version</summary><p class="small">${h(st.minimum?.step)}</p></details><button class="link" id="why">Why this?</button></div>`
   : `<div class="today"><div class="big">You reached the end of this plan.</div><p>Did you pass the last check? If yes, it’s time for the next goal. If not, we can stretch the last stage.</p><button class="btn" id="newg">Set my next goal</button></div>`}
-  <div class="row between" style="margin:22px 0 10px"><h2 style="margin:0">Your calendar</h2><div class="tabs" role="tablist">${[['journey', 'Journey'], ['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']].map(([k, l]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}" role="tab">${l}</button>`).join('')}</div></div>
-  <div id="cal"></div>
+  ${calShell(view, sch)}
   <div class="card"><div class="row between"><h3 style="margin:0">Progress</h3><span class="soft small">${doneN} of ${totalN} sessions</span></div><div class="pbar" style="margin:10px 0"><i style="width:${totalN ? Math.round(doneN / totalN * 100) : 0}%"></i></div><p class="fine">Points reward effort and coming back after a miss. You move up a stage only by passing its check.</p>
     <div class="row">${S.plan.stages.map((s, i) => `<button class="btn ${S.passed[i] ? '' : 'line'} sm" data-pass="${i}" ${i > curStage + 1 ? 'disabled' : ''}>${S.passed[i] ? '✓ ' : ''}Stage ${i + 1} check</button>`).join('')}</div></div>
   <div class="card"><div class="row between"><h3 style="margin:0">Your council</h3><button class="link" id="lib">Expert library →</button></div><div class="row" style="margin-top:10px">${members().map((m, i) => `<button class="btn line sm" data-m="${i}" style="gap:10px;padding-left:6px">${avatar(m.name, 'sm')}${h(m.name)}</button>`).join('')}</div></div>
   <div class="row between"><button class="btn ghost" id="talk">Talk to me</button><div class="row"><button class="link" id="plan">See full plan</button><button class="link" id="new">New goal</button></div></div></div>`;
   calendar(view);
   $$('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; save(); $$('[data-view]').forEach(x => x.classList.toggle('on', x === b)); calendar(S.view); });
+  $('#schedSet').onclick = () => go('sched');
   const mark = (v, e) => { S.log[nx.key] = v; save(); burst(e); toast(v === 'done' ? 'Done. Nice work.' : 'The small version counts. Nice.'); setTimeout(render, 700); };
   if (nx) { $('#done').onclick = e => mark('done', e); $('#min').onclick = e => mark('min', e); $('#go').onclick = () => timer(+st.normal?.minutes || 15, actionOf(nx), () => { S.log[nx.key] = 'done'; save(); render(); }); $('#why').onclick = whyThis; if ($('#exp')) $('#exp').onclick = () => expand(nx.si); }
   else $('#newg').onclick = () => { save(); S = fresh(); go('talk'); };
@@ -882,17 +928,62 @@ R.home = () => {
   $('#new').onclick = () => { sheet(`<h2>Start a new goal?</h2><p>This plan stays saved. You can open it again from the lobby.</p><div class="row"><button class="btn" id="yes">Start a new goal</button><button class="btn line sm" data-close>Stay here</button></div>`); $('#yes').onclick = () => { closeSheet(); save(); S = fresh(); go('talk'); }; };
   if (needExpand && AI.ready() && !S.expanding) expand(nx.si, true);
 };
+/* calendar: warm board look (Seed's reference), three stat tiles, black pill tabs */
+const monOf = d => addD(d, -((d.getDay() + 6) % 7));
+/* "this week" = Monday of this week up to 7 days ahead, so it is never empty mid-week */
+const winOf = () => { const a = dkey(monOf(today())), e = addD(today(), 7), b = dkey(e > addD(monOf(today()), 7) ? e : addD(monOf(today()), 7)); return [a, b, dkey(addD(parseD(b), 7))]; };
+function calShell(view, sch) {
+  const t = dkey(today()), [m0, m1] = winOf();
+  const wk = sch.filter(s => s.kind === 's' && s.date >= m0 && s.date < m1), wkDone = wk.filter(s => S.log[s.key]).length;
+  const all = sch.filter(s => s.kind === 's'), doneN = all.filter(s => S.log[s.key]).length, pct = all.length ? Math.round(doneN / all.length * 100) : 0;
+  const nx = nextUp(), si = nx ? nx.si : S.plan.stages.length - 1, md = S.sched?.mode && SCHED[S.sched.mode];
+  return `<section class="calx" aria-label="Your calendar">
+    <div class="row between calhead"><div><div class="eyebrow">Your calendar</div><h2 style="margin:0">${h(S.plan.title || 'Your plan')}</h2></div><button class="pill" id="schedSet">${icon(md ? md.icon : 'clock')}${h(md ? md.name : 'Choose your schedule')}${S.sched?.time ? ' · ' + h(S.sched.time) : ''}</button></div>
+    <div class="stats">
+      <div class="stat lav"><div class="sh"><span class="si">${icon('check')}</span><span>This week</span></div><div class="sv">${wkDone}<small>/${wk.length}</small></div><div class="sl">sessions done</div></div>
+      <div class="stat peach"><div class="sh"><span class="si">${icon('star')}</span><span>Points</span></div><div class="sv">${points()}</div><div class="sl">effort and comebacks</div></div>
+      <div class="stat skyb"><div class="sh"><span class="si">${icon('pie')}</span><span>Plan done</span></div><div class="sv">${pct}<small>%</small></div><div class="sl">stage ${si + 1} of ${S.plan.stages.length}</div></div>
+    </div>
+    <div class="tabs" role="tablist" style="margin:4px 0 14px">${CALV.map(([k, l]) => `<button class="${view === k ? 'on' : ''}" data-view="${k}" role="tab">${l}</button>`).join('')}</div>
+    <div id="cal"></div></section>`;
+}
+const targetOf = s => { const st = S.plan.stages[s.si]; return st.weekly?.[s.wi ?? 0] || st.weekly?.[st.weekly.length - 1] || st.name; };
+function kcard(s, t) {
+  if (s.kind === 'spare') return `<div class="kc spare"><div class="kt"><span class="tg sky">Spare day</span></div><b>Rest, or use it if you missed one</b><div class="kf"><span class="datec">${icon('cal')}${h(fmtDay(s.date))}</span></div></div>`;
+  const st = S.plan.stages[s.si], v = S.log[s.key], past = s.date < t, cls = v === 'done' ? 'ok' : v === 'min' ? 'min' : past ? 'miss' : '';
+  return `<div class="kc ${cls}"><div class="kt"><span class="tg lav">Stage ${s.si + 1}</span><span class="tg peach">${h(st.normal?.minutes || 15)} min</span>${s.flex ? '<span class="tg mintg">You pick the day</span>' : ''}${v === 'done' ? '<span class="tg mintg">Done</span>' : v === 'min' ? '<span class="tg goldg">Small version</span>' : ''}</div>
+    <b>${h(targetOf(s))}</b><p>${h(actionOf(s))}</p>
+    <div class="kf"><span class="datec ${s.date === t ? 'now' : ''}">${icon('cal')}${s.date === t ? 'Today' : h(fmtDay(s.date))}${S.sched?.time ? ' · ' + h(S.sched.time) : ''}</span><span class="row" style="gap:6px">${!v && s.flex && !past ? `<button class="kb" data-mv="${h(s.key)}" aria-label="Move to another day">${icon('move')}Move</button>` : ''}${!v && s.date <= t ? `<button class="kb dark" data-dn="${h(s.key)}">${icon('check')}Done</button>` : ''}</span></div></div>`;
+}
+function calWire(view) {
+  $$('#cal [data-dn]').forEach(b => b.onclick = e => { S.log[b.dataset.dn] = 'done'; save(); burst(e); toast('Done. Nice work.'); setTimeout(render, 600); });
+  $$('#cal [data-mv]').forEach(b => b.onclick = () => {
+    const s = schedule().find(x => x.key === b.dataset.mv); if (!s) return; const t = dkey(today()), taken = new Set(schedule().filter(x => x.kind === 's' && x.key !== s.key).map(x => x.date));
+    const opts = (s.wk || []).filter(k => k >= t);
+    sheet(`<h2>Move this session</h2><p class="small soft">${h(targetOf(s))}. Pick another of your days this week.</p><div class="row">${opts.map(k => `<button class="btn ${k === s.date ? '' : 'line'} sm" data-to="${k}">${h(fmtDay(k))}${taken.has(k) ? ' · has one' : ''}</button>`).join('')}</div>`);
+    $$('[data-to]').forEach(x => x.onclick = () => { S.moves = S.moves || {}; if (x.dataset.to === s.key) delete S.moves[s.key]; else S.moves[s.key] = x.dataset.to; save(); closeSheet(); calendar(view); toast('Moved to ' + fmtDay(x.dataset.to)); });
+  });
+}
 function calendar(view) {
   const el = $('#cal'), sch = schedule(), t = dkey(today()), byDate = {};
   sch.forEach(s => (byDate[s.date] = byDate[s.date] || []).push(s));
-  const chip = s => { if (s.kind === 'spare') return `<span class="dot sp">Spare day</span>`; const v = S.log[s.key]; const cls = v === 'done' ? 'ok' : v === 'min' ? 'min' : s.date < t ? 'miss' : 's'; return `<span class="dot ${cls}" title="${h(actionOf(s))}">${v === 'done' ? '✓ ' : v === 'min' ? '½ ' : ''}${h(actionOf(s))}</span>`; };
-  if (view === 'journey') { el.innerHTML = journey() + `<div class="card">${rhythm()}</div>`; const j = $('#jny'), cur = j?.querySelector('animate'); if (cur) j.scrollLeft = Math.max(0, +cur.parentNode.getAttribute('cx') - 120); }
+  const chip = s => { if (s.kind === 'spare') return `<span class="dot sp">Spare day</span>`; const v = S.log[s.key]; const cls = v === 'done' ? 'ok' : v === 'min' ? 'min' : s.date < t ? 'miss' : 's'; return `<span class="dot ${cls}" title="${h(actionOf(s))}">${v === 'done' ? '✓ ' : v === 'min' ? '½ ' : ''}${h(targetOf(s))}</span>`; };
+  if (view === 'board') {
+    const [m0, m1, m2] = winOf();
+    const thisW = sch.filter(s => s.date >= m0 && s.date < m1);
+    const cols = [['To do this week', thisW.filter(s => s.kind === 's' && !S.log[s.key])], ['Done', thisW.filter(s => s.kind === 's' && S.log[s.key])], ['Spare days', thisW.filter(s => s.kind === 'spare')], ['After that', sch.filter(s => s.kind === 's' && s.date >= m1 && s.date < m2)]];
+    el.innerHTML = `<div class="board">${cols.map(([n, xs]) => `<div class="kcol"><div class="kh">${h(n)} <span>(${xs.length})</span></div>${xs.map(s => kcard(s, t)).join('') || `<div class="kc empty">${n === 'Done' ? 'Your finished sessions land here.' : n === 'Spare days' ? 'No spare day this week.' : 'Nothing here.'}</div>`}</div>`).join('')}</div><p class="fine" style="margin-top:10px">Missed one? It just fades. No catch-up, ever. The next one is the only one that matters.</p>`;
+    calWire(view);
+  }
+  else if (view === 'journey') { el.innerHTML = journey() + `<div class="card">${rhythm()}</div>`; const j = $('#jny'), cur = j?.querySelector('animate'); if (cur) j.scrollLeft = Math.max(0, +cur.parentNode.getAttribute('cx') - 120); }
   else if (view === 'day') {
     const d = (nextUp() || {}).date || t, items = byDate[d] || [];
     el.innerHTML = `<div class="card"><div class="eyebrow">${fmtDay(d)}</div>${items.length ? items.map(s => s.kind === 'spare' ? `<p>Spare day. Rest, or use it if you missed one.</p>` : `<div class="wki ${s.date === t ? 'is-today' : ''}" style="box-shadow:none"><div class="when">${scale() === 'day' ? 'Block ' + (s.block + 1) : h(S.plan.stages[s.si].normal?.minutes) + '′'}<small>${h(S.plan.stages[s.si].normal?.minutes)} min</small></div><div><b>${h(actionOf(s))}</b><ol class="small">${(S.plan.stages[s.si].normal?.steps || []).map(x => `<li>${h(x)}</li>`).join('')}</ol></div></div>`).join('') : '<p class="soft">Nothing planned. Enjoy it.</p>'}<p class="fine">Hang it on: ${h(A('anchor'))}</p></div>`;
   } else if (view === 'week') {
-    let html = ''; for (let i = 0; i < 14; i++) { const d = addD(today(), i), k = dkey(d), items = byDate[k] || []; if (!items.length) continue; html += `<div class="wki ${k === t ? 'is-today' : ''}"><div class="when">${DOW[d.getDay()]}<small>${d.getDate()} ${MON[d.getMonth()]}</small></div><div>${items.map(chip).join('')}</div></div>`; }
-    el.innerHTML = `<div class="wkl">${html || '<p class="soft">Nothing in the next two weeks.</p>'}</div>`;
+    if (S.wo == null) { const nx = nextUp(); S.wo = nx ? Math.round((monOf(parseD(nx.date)) - monOf(today())) / 6048e5) : 0; } const m = addD(monOf(today()), 7 * S.wo);
+    el.innerHTML = `<div class="row between" style="margin-bottom:10px"><button class="btn line sm" id="wp" aria-label="Previous week">‹</button><b>${m.getDate()} ${MON[m.getMonth()]} → ${addD(m, 6).getDate()} ${MON[addD(m, 6).getMonth()]}</b><button class="btn line sm" id="wn" aria-label="Next week">›</button></div>
+    <div class="board wk7">${Array.from({ length: 7 }, (_, i) => { const d = addD(m, i), k = dkey(d), xs = byDate[k] || []; return `<div class="kcol"><div class="kh ${k === t ? 'now' : ''}">${DOW[d.getDay()]} <span>${d.getDate()}</span></div>${xs.map(s => kcard(s, t)).join('') || '<div class="kc empty">Free</div>'}</div>`; }).join('')}</div>`;
+    $('#wp').onclick = () => { S.wo--; calendar('week'); }; $('#wn').onclick = () => { S.wo++; calendar('week'); }; calWire(view);
   } else if (view === 'month') {
     S.mo = S.mo || 0; const base = new Date(today().getFullYear(), today().getMonth() + S.mo, 1), first = addD(base, -((base.getDay() + 6) % 7));
     let cells = ''; for (let i = 0; i < 42; i++) { const d = addD(first, i), k = dkey(d); cells += `<div class="day ${d.getMonth() !== base.getMonth() ? 'out' : ''} ${k === t ? 'is-today' : ''}"><div class="d">${d.getDate()}</div>${(byDate[k] || []).map(chip).join('')}</div>`; }
