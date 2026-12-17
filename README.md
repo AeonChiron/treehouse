@@ -21,6 +21,10 @@ Then open http://localhost:8787. OpenAI and Gemini are optional: set `OPENAI_API
 
 Never put API keys in these files or commit them.
 
-## Put it online (Render)
+## Live site (GitHub Pages)
+
+The repo serves the app as a plain website through GitHub Pages (Settings, Pages, Branch: main, folder: root). A plain website can't keep a secret key, so each visitor pastes their own Claude API key the first time. The key stays in their browser and is sent only to Anthropic; they pay for their own use.
+
+## Put it online with your own key (Render)
 
 `render.yaml` sets up a free Render web service. On Render choose New, then Blueprint, pick this repo, and fill in `ANTHROPIC_API_KEY` and `SITE_PASSWORD`. The password stops strangers from using the site and spending your AI credit. The free plan sleeps after 15 idle minutes, so the first visit after that takes about a minute to wake.

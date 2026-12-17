@@ -105,7 +105,22 @@ const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
 const AI = {
   inClaude: () => !!sample,
   hosted: () => !sample && CFG.mode === 'server',
-  ready() { return DEMO || this.inClaude() || this.hosted(); },
+  // On a plain static site (GitHub Pages) each visitor uses their own Claude API key, kept only in their browser.
+  byok: () => !sample && CFG.mode !== 'server',
+  key() { try { return localStorage.getItem('gp.anthropicKey') || ''; } catch (e) { return ''; } },
+  setKey(k) { try { k ? localStorage.setItem('gp.anthropicKey', k) : localStorage.removeItem('gp.anthropicKey'); } catch (e) {} },
+  ready() { return DEMO || this.inClaude() || this.hosted() || (this.byok() && !!this.key()); },
+  async direct(messages, tier, json) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': this.key(), 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 16000, output_config: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, fallbacks: 'default', ...(json ? { system: 'Reply with one JSON object only. No markdown, no code fences, no text before or after it.' } : {}), messages })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
+    if (d.stop_reason === 'refusal') throw { code: 'refusal', message: 'Claude declined this request' };
+    return (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+  },
   provider() { if (this.inClaude()) return 'claude'; let p = null; try { p = localStorage.getItem('gp.provider'); } catch (e) {} return CFG.providers.includes(p) ? p : (CFG.default || 'claude'); },
   setProvider(p) { try { localStorage.setItem('gp.provider', p); } catch (e) {} },
   async server(messages, tier, json) {
@@ -117,11 +132,13 @@ const AI = {
   async json(prompt, tier) {
     if (this.inClaude()) return sample.json(prompt, { modelTier: tier });
     if (this.hosted()) return parseJSON(await this.server([{ role: 'user', content: prompt }], tier, true));
+    if (this.byok() && this.key()) return parseJSON(await this.direct([{ role: 'user', content: prompt }], tier, true));
     throw { code: 'no_claude' };
   },
   async chat(messages, onText, tier = 'quick') {
     if (this.inClaude()) return (await sample(messages, { cache: false, onText, modelTier: tier })).text;
     if (this.hosted()) { const t = await this.server(messages, tier, false); onText && onText({ text: t }); return t; }
+    if (this.byok() && this.key()) { const t = await this.direct(messages, tier, false); onText && onText({ text: t }); return t; }
     throw { code: 'no_claude' };
   }
 };
@@ -137,7 +154,7 @@ async function ask(tag, prompt, tier = 'default') {
   let last;
   for (let i = 0; i < 2; i++) {
     try { return await AI.json(prompt, tier); }
-    catch (e) { last = e; if (e && (e.code === 'not_granted' || e.code === 'no_claude')) throw e; await sleep(e && e.code === 'rate_limited' ? 5000 : 800); }
+    catch (e) { last = e; if (e && (e.code === 'not_granted' || e.code === 'no_claude' || e.code === 'bad_key')) throw e; await sleep(e && e.code === 'rate_limited' ? 5000 : 800); }
   }
   throw last;
 }
@@ -253,11 +270,14 @@ function loading(sub, faces) {
   };
 }
 function fail(e, retry) {
-  const no = e && (e.code === 'no_claude' || e.code === 'not_granted');
+  const no = e && (e.code === 'no_claude' || e.code === 'not_granted' || e.code === 'bad_key');
+  const kb = no && AI.byok();
   V.innerHTML = `<div class="screen"><div class="lobby"><div class="stage">${guide()}</div></div><div class="card"><h2>${no ? 'I need an AI to think this through.' : `I couldn’t reach ${PROVIDERS[AI.provider()]} just now.`}</h2>
-  <p class="soft">${no ? 'Open this app inside Claude and allow it to use Claude when asked. On its own website, the app needs its server running.' : 'Your answers are saved. Let’s try again.'}</p>
-  <div class="row"><button class="btn" id="retry">Try again</button><a class="btn line sm" href="#demo" id="demo">See a demo</a></div></div></div>`;
-  $('#retry').onclick = retry; $('#demo').onclick = () => setTimeout(() => location.reload(), 50);
+  <p class="soft">${kb ? (e.code === 'bad_key' ? 'That Claude API key didn’t work. Check it and paste it again.' : 'Paste your Claude API key to start. It stays in this browser only and is sent straight to Claude, nowhere else. You pay Anthropic for what you use.') : no ? 'Open this app inside Claude and allow it to use Claude when asked. On its own website, the app needs its server running.' : 'Your answers are saved. Let’s try again.'}</p>
+  ${kb ? keyBox() : ''}
+  <div class="row"><button class="btn" id="retry">${kb ? 'Save and continue' : 'Try again'}</button><a class="btn line sm" href="#demo" id="demo">See a demo</a></div></div></div>`;
+  $('#retry').onclick = () => { if (kb) { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v); } retry(); };
+  $('#demo').onclick = () => setTimeout(() => location.reload(), 50);
 }
 
 /* ================= lobby ================= */
@@ -275,7 +295,7 @@ R.lobby = () => {
   </div><div id="plans" style="width:100%"></div>
   <p class="fine" style="margin-top:16px">Experts are simulated from their own published work. They haven’t reviewed or endorsed this app.${ADV() ? ' Advanced mode: you’ll see why each question is asked, every expert’s thinking, and every decision’s evidence.' : ''}</p></div></div>`;
   const tap = (id, f) => { const el = $(id); if (!el) return; el.onclick = f; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); f(); } }; };
-  tap('#tNew', () => { if (S.plan) go('home'); else if (S.goal) go(S.frame ? (S.council ? (S.options ? 'options' : 'council') : 'read') : 'talk'); else { S = fresh(); go('talk'); } });
+  tap('#tNew', () => { if (!DEMO && AI.byok() && !AI.key() && !S.plan) return aiSettings(); if (S.plan) go('home'); else if (S.goal) go(S.frame ? (S.council ? (S.options ? 'options' : 'council') : 'read') : 'talk'); else { S = fresh(); go('talk'); } });
   tap('#tFresh', () => { save(); S = fresh(); go('talk'); });
   tap('#tLib', () => go('library')); tap('#tAI', aiSettings);
   listPlans();
@@ -287,11 +307,16 @@ async function listPlans() {
   el.innerHTML = `<div class="card flat" style="text-align:left"><h3>Your other plans</h3><div class="tiles">${items.map((p, k) => `<div class="tile" role="button" tabindex="0" data-p="${k}"><b>${h(p.title)}</b><span>Open</span></div>`).join('')}</div></div>`;
   el.querySelectorAll('[data-p]').forEach(c => c.onclick = () => { try { save(); S = JSON.parse(items[+c.dataset.p].json); if (!S.convo) throw 0; go(S.plan ? 'home' : 'lobby'); } catch (e) { toast('That plan was made with an older version.'); } });
 }
+const keyBox = () => `<input id="apikey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-..." value="${h(AI.key())}" style="width:100%;margin:10px 0;padding:12px 14px;border-radius:12px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit">
+  <p class="fine">Get a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.</p>`;
 function aiSettings() {
-  const cur = AI.provider(), locked = AI.inClaude() || !AI.hosted();
+  const cur = AI.provider(), locked = AI.inClaude() || !AI.hosted();  // on a static site only Claude (with the visitor's key) is available
   sheet(`<h2>Which AI thinks for you</h2><p class="soft">The council, plan and guide work the same way with each one.</p>
   <div class="opts">${CFG.providers.map(p => `<button class="opt ${p === cur ? 'on' : ''}" data-prov="${p}" ${locked && p !== 'claude' ? 'disabled style="opacity:.45"' : ''}><span class="ic">${icon('spark')}</span><span><b>${h(PROVIDERS[p])}</b><small>${locked && p !== 'claude' ? 'When the app runs on its own website' : p === cur ? 'In use' : 'Tap to switch'}</small></span></button>`).join('')}</div>
-  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app can only use Claude.' : 'Switching starts with your next step.'}</p>`);
+  ${AI.byok() ? `<h3 style="margin-top:16px">Your Claude API key</h3><p class="soft">Kept in this browser only and sent straight to Claude.</p>${keyBox()}<div class="row"><button class="btn sm" id="saveKey">Save key</button>${AI.key() ? '<button class="btn line sm" id="clearKey">Remove key</button>' : ''}</div>` : ''}
+  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app can only use Claude.' : AI.byok() ? 'On this website the app uses Claude with your own key.' : 'Switching starts with your next step.'}</p>`);
+  if ($('#saveKey')) $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); AI.setKey(v); closeSheet(); toast(v ? 'Key saved in this browser' : 'Key removed'); render(); };
+  if ($('#clearKey')) $('#clearKey').onclick = () => { AI.setKey(''); closeSheet(); toast('Key removed'); render(); };
   $$('[data-prov]').forEach(b => b.onclick = () => { if (b.disabled) return; AI.setProvider(b.dataset.prov); closeSheet(); toast('Now using ' + PROVIDERS[b.dataset.prov]); render(); });
 }
 
@@ -393,6 +418,7 @@ Return only JSON: {"reflection":"one or two warm sentences reflecting their stor
     $('#typing')?.remove(); done();
   } catch (e) {
     $('#typing')?.remove();
+    if (AI.byok() && e && (e.code === 'no_claude' || e.code === 'bad_key')) return fail(e, () => R.talk());
     cv.insertAdjacentHTML('beforeend', `<div class="turn g">${guide()}<div class="bub">I couldn’t reach ${h(PROVIDERS[AI.provider()])} just now. Your answers are saved.</div></div>`);
     $('#ans').innerHTML = `<div class="row"><button class="btn" id="retry">Try again</button><a class="btn line sm" href="#demo" id="demo">See a demo</a></div>`;
     $('#retry').onclick = () => R.talk(); $('#demo').onclick = () => setTimeout(() => location.reload(), 50);
