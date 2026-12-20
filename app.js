@@ -50,6 +50,7 @@ function guide(cls = '') {
 
 /* ---------- small icon set for option cards ---------- */
 const IC = {
+  mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3M8 21h8',
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6', leaf: 'M5 19C5 10 11 5 20 4c0 9-5 15-14 15M5 19l7-7',
   steps: 'M4 20h5v-5h5v-5h5V5', cal: 'M4 6h16v14H4zM4 10h16M9 3v4M15 3v4', clock: 'M12 7v5l3 2M12 21a9 9 0 100-18 9 9 0 000 18z',
   sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5M12 17a5 5 0 100-10 5 5 0 000 10z',
@@ -80,35 +81,69 @@ function save() {
 }
 
 /* ================= method: the rules every AI call follows ================= */
-const VOICE = `How to write anything the person reads: like Feynman explaining to a bright kid, in the voice of a warm, calm counselor. Everyday words, one idea per sentence, practical first. No metaphors, no jargon, no flattery, no guilt, no pressure. Never use these words with them: crux, seat, phase, module, protocol, APPLICATION, GRADE, tier, deliberation, COM-B. Use their own words, and write in the language of their goal text.`;
-const EF = `Assume the person has executive dysfunction (it costs nothing to people who don't). Design rules from the Executive function council (Barkley, Gollwitzer, Steel, Wood, Michie) and Planning council (McTighe, Issurin, Ye, Flyvbjerg, Newport):
-1. Plans that are too full are the top reason schedules fail (planning fallacy): size each week from what they really did, keep about a fifth free, start small, grow only after a good week (Flyvbjerg, McTighe).
-2. One miss turns into quitting: named spare days, never a catch-up pile, after a miss just do the next one, reward the return (Michie, Wood).
-3. Knowing is not doing: one next action, shown where it happens, with a visible timer (Barkley: help at the point of performance).
-4. Hang every session on something they already do, as an if-then (Gollwitzer: implementation intentions, d = .65 over 94 studies; Wood: stable cues).
-5. Unpleasant tasks with far payoff get put off: tiny physical first step, feedback the same day, main distraction removed first (Steel).
-Every session has a normal version and a 5-minute minimum version.`;
-const KIT = `Protocol Zero kit (the app's master method): build capability, not activity; move up only on evidence (a check passed), never on time alone; start from a real baseline and label self-report as self-report; three separate dials: effort, structure, rigor; make the smallest change that fixes the main bottleneck; keep facts, assumptions, proposals and unknowns apart; the person can change or stop anything at any time.`;
-const VET = `Vetting rule (the owner's hard rule): every decision is vetted by a named member (council or library), by a named established system or method, or both. Each rests on something with a strong track record in that domain; say what that track record is in plain words. Never invent studies, numbers or people; if unsure of a number, describe the evidence without one. If nothing with a track record supports a decision, mark sureness "experiment" and say how it will be tested.`;
-const RUBRIC = `Hiring rubric (the owner's hard rule, for every proposed member):
-- Roles before names. A seat exists only for a decision that can sink this goal.
-- First name the best existing method or system for that seat's decision, then look for whoever created it or best understands it.
-- 3 real candidates per seat. Gates (pass/fail): fit (their core work is this decision), corpus (5+ primary works in 2+ formats), integrity (no fabricated or retracted core work; conflicts disclosed), top (head to head with the strongest peers for this exact seat, they win or have a stated edge).
-- Scores 1-5: track record (independent tests or documented elite results; fame counts zero), fit for this person, source depth.
-- The reason says why they are the world's best for this decision, with their key work. Never résumé trivia, never "famous".
-- Prefer the actual top expert over the famous one. Never invent a person, work or result. If unsure a person exists and did that work, leave them out.`;
 const libPts = L => L.p.map(x => x[0] + ` [${L.sources[x[1]]?.t || 'source'}]`).join(' ');
 
 /* ================= AI provider layer ================= */
 const CFG = Object.assign({ endpoint: '/api/ai', providers: ['claude', 'openai', 'gemini'] }, window.GP_CONFIG || {});
-const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
+const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini', openrouter: 'OpenRouter' };
+/* ================= protocol engine (ICM) =================
+   The engine folder (github.com/AeonChiron/protocol-engine) is the source of every AI instruction.
+   At start the app reads stages/CONTEXT.md, then each stage's contract (stages/NN_x/CONTEXT.md), then exactly
+   the files each contract names: its prompts and its reference rules. A prompt only gets the rules its own stage lists.
+   engine-copy.js is a copy of the same files, built from the engine by tools/engine_copy.py, used only if GitHub can't be reached. */
+const ENGINE = Object.assign({ repo: 'AeonChiron/protocol-engine', ref: 'main' }, CFG.engine || {});
+const ENG = { state: 'loading', stages: {}, prompts: {}, rules: {}, ready: null, missing: [] };
+const section = (md, head) => { const t = String(md).replace(/\r\n/g, '\n'), k = '\n## ' + head + '\n', i = t.indexOf(k); if (i < 0) return ''; const body = t.slice(i + k.length), j = body.indexOf('\n## '); return (j < 0 ? body : body.slice(0, j)).trim(); };
+const ticks = (txt, label) => [...String(txt).matchAll(new RegExp(label + ':[^`\\n]*`([^`]+)`', 'g'))].map(m => m[1]);
+function useFiles(get) {  // get(path) -> Promise<text>; reads the pipeline, the contracts, then only what they name
+  return (async () => {
+    const pipe = await get('stages/CONTEXT.md');
+    const dirs = [...new Set([...pipe.matchAll(/\]\((\d\d_[a-z-]+)\/CONTEXT\.md\)/g)].map(m => m[1]))];
+    const stages = {}, prompts = {}, rules = {};
+    await Promise.all(dirs.map(async d => {
+      const c = await get(`stages/${d}/CONTEXT.md`), inputs = section(c, 'Inputs'), proc = section(c, 'Process');
+      const refs = ticks(inputs, 'Reference \\(every run\\)').filter(p => p.startsWith('_shared/client/')).map(p => p.slice(15, -3));
+      const ps = ticks(proc, 'Prompt');
+      stages[d] = { refs, prompts: ps.map(p => p.split('/').pop().slice(0, -3)) };
+      await Promise.all([...refs.map(async r => { if (!rules[r]) rules[r] = section(await get(`_shared/client/${r}.md`), 'Rule'); }),
+        ...ps.map(async p => { prompts[p.split('/').pop().slice(0, -3)] = { stage: d, text: section(await get(p), 'Prompt') }; })]);
+    }));
+    if (!Object.keys(prompts).length) throw new Error('no prompts');
+    return { stages, prompts, rules };
+  })();
+}
+function loadEngine() {
+  const base = `https://raw.githubusercontent.com/${ENGINE.repo}/${ENGINE.ref}/`;
+  const get = async p => { const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000); try { const r = await fetch(base + p, { cache: 'no-cache', signal: ctl.signal }); if (!r.ok) throw new Error(p + ' ' + r.status); return await r.text(); } finally { clearTimeout(t); } };
+  const copy = window.ENGINE_COPY || {};
+  ENG.ready = useFiles(get).then(e => { Object.assign(ENG, e, { state: 'engine' }); })
+    .catch(() => useFiles(async p => { if (!(p in copy)) throw new Error(p); return copy[p]; }).then(e => { Object.assign(ENG, e, { state: 'copy' }); }))
+    .catch(() => { ENG.state = 'none'; });
+  return ENG.ready;
+}
+/* one AI call = one prompt file: rules its stage lists, then the slots from the person's record */
+const P = (name, slots = {}) => ({ toString: () => fill(name, slots) });  // rendered when sent, after the engine has loaded
+function fill(name, slots) {
+  const pr = ENG.prompts[name]; if (!pr) throw { code: 'engine', message: 'The engine has no prompt called ' + name };
+  const allowed = new Set(ENG.stages[pr.stage]?.refs || []);
+  let t = pr.text;
+  for (let i = 0; i < 4 && t.includes('{{rule:'); i++) t = t.replace(/\{\{rule:([a-z-]+)\}\}/g, (m, r) => allowed.has(r) && ENG.rules[r] != null ? ENG.rules[r] : (ENG.missing.push(pr.stage + ':' + r), ''));
+  return t.replace(/\{\{([a-z_0-9]+)\}\}/g, (m, k) => k in slots ? String(slots[k] ?? '') : m);
+}
+const engineLine = () => ENG.state === 'engine' ? `Instructions: read live from the protocol engine (${h(ENGINE.repo)}, ${h(ENGINE.ref)}): ${Object.keys(ENG.stages).length} stages, ${Object.keys(ENG.prompts).length} prompts.`
+  : ENG.state === 'loading' ? 'Instructions: loading from the protocol engine…'
+  : ENG.state === 'copy' ? 'Instructions: the protocol engine couldn’t be reached, so the saved copy of it is in use.'
+  : 'Instructions: the protocol engine couldn’t be loaded. Check your connection and reload.';
 const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences, no text before or after it.';
 /* each visitor's own key, per AI; kept only in this browser */
 const KEYS = {
   claude: { store: 'gp.anthropicKey', ph: 'sk-ant-...', where: 'https://platform.claude.com/docs/en/get-api-key', whereT: 'Get a Claude key' },
   openai: { store: 'gp.openaiKey', ph: 'sk-...', where: 'https://platform.openai.com/api-keys', whereT: 'Get a ChatGPT (OpenAI) key' },
-  gemini: { store: 'gp.geminiKey', ph: 'AIza...', where: 'https://aistudio.google.com/apikey', whereT: 'Get a Gemini key' }
+  gemini: { store: 'gp.geminiKey', ph: 'AIza...', where: 'https://aistudio.google.com/apikey', whereT: 'Get a Gemini key' },
+  // one key for many other AIs (DeepSeek, Mistral, Llama, Grok...); the person picks the model, or Auto lets OpenRouter choose
+  openrouter: { store: 'gp.openrouterKey', ph: 'sk-or-...', where: 'https://openrouter.ai/settings/keys', whereT: 'Get an OpenRouter key' }
 };
+const OR_MODEL = { store: 'gp.openrouterModel', auto: 'openrouter/auto' };
 const AI = {
   inClaude: () => !!sample,
   hosted: () => !sample && CFG.mode === 'server',
@@ -121,6 +156,7 @@ const AI = {
     const p = this.provider();
     if (p === 'openai') return this.openai(messages, tier, json);
     if (p === 'gemini') return this.gemini(messages, tier, json);
+    if (p === 'openrouter') return this.openrouter(messages, tier, json);
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': this.key(), 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
@@ -133,11 +169,25 @@ const AI = {
   },
   // ChatGPT and Gemini with the visitor's own key, straight from the browser. Model names match server.mjs; change both together.
   async openai(messages, tier, json) {
-    const r = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openai') },
-      body: JSON.stringify({ model: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.2-astra' }[tier] || 'gpt-6.2-sol', reasoning: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, input: [...(json ? [{ role: 'developer', content: JSON_ONLY }] : []), ...messages] }) });
+    const r = await this.reach('ChatGPT', 'https://api.openai.com/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openai') },
+      body: JSON.stringify({ model: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.3-astra' }[tier] || 'gpt-6.2-sol', reasoning: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, input: [...(json ? [{ role: 'developer', content: JSON_ONLY }] : []), ...messages] }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
     return (d.output || []).flatMap(o => o.content || []).map(c => c.text || '').join('');
+  },
+  // OpenAI's error replies carry no browser-access header, so the browser reports them as a network failure
+  async reach(name, url, opts) {
+    try { return await fetch(url, opts); }
+    catch (e) { throw { code: navigator.onLine === false ? 'server_error' : 'bad_key', message: `Couldn’t reach ${name}. Most often the key is wrong or has no credit.` }; }
+  },
+  orModel() { try { return localStorage.getItem(OR_MODEL.store) || OR_MODEL.auto; } catch (e) { return OR_MODEL.auto; } },
+  async openrouter(messages, tier, json) {
+    const r = await this.reach('OpenRouter', 'https://openrouter.ai/api/v1/chat/completions', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openrouter'), 'X-Title': 'TreeHouse', 'HTTP-Referer': location.origin },
+      body: JSON.stringify({ model: this.orModel(), messages: [...(json ? [{ role: 'system', content: JSON_ONLY }] : []), ...messages] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
+    return d.choices?.[0]?.message?.content || '';
   },
   async gemini(messages, tier, json) {
     const m = { quick: 'gemini-3.8-flash', default: 'gemini-3.8-flash', complex: 'gemini-4-argon' }[tier] || 'gemini-3.8-flash';
@@ -176,6 +226,7 @@ function parseJSON(t) {
   throw { code: 'bad_json' };
 }
 async function ask(tag, prompt, tier = 'default') {
+  await ENG.ready; prompt = String(prompt);
   if (DEMO) { await sleep(1100); return structuredClone(DEMO_DATA[tag]); }
   let last;
   for (let i = 0; i < 2; i++) {
@@ -185,6 +236,7 @@ async function ask(tag, prompt, tier = 'default') {
   throw last;
 }
 async function askText(tag, prompt, onText, tier = 'default') {
+  await ENG.ready; prompt = String(prompt);
   if (DEMO) { const full = DEMO_TEXT[tag] || ''; for (let i = 20; i < full.length + 20; i += 14) { await sleep(45); onText && onText({ text: full.slice(0, i) }); } return full; }
   return AI.chat([{ role: 'user', content: prompt }], onText, tier);
 }
@@ -318,15 +370,26 @@ R.lobby = () => {
     <div class="tile" role="button" tabindex="0" id="tNew"><b>${inProg ? 'Continue: ' + h(S.intro?.short_goal || S.goal) : S.plan ? 'Go to my plan' : 'Start a new goal'}</b><span>${inProg ? 'Pick up where we left off' : S.plan ? h(S.plan.title) : 'About 5 minutes of easy questions'}</span></div>
     ${S.goal ? `<div class="tile" role="button" tabindex="0" id="tFresh"><b>A new goal</b><span>Your current plan stays saved</span></div>` : ''}
     <div class="tile" role="button" tabindex="0" id="tLib"><b>Expert library</b><span>${LIB.members.length} experts and the sources they’re built from</span></div>
-    <div class="tile" role="button" tabindex="0" id="tAI"><b>AI: ${h(PROVIDERS[AI.provider()])}</b><span>Claude, ChatGPT or Gemini</span></div>
+    <div class="tile" role="button" tabindex="0" id="tFiles"><b>My files</b><span>${S.goal ? 'Download your record, or load one' : 'Load a record you saved'}</span></div>
+    <div class="tile" role="button" tabindex="0" id="tAI"><b>AI: ${h(PROVIDERS[AI.provider()])}</b><span>${AI.byok() ? 'Claude, ChatGPT, Gemini and more' : 'Claude, ChatGPT or Gemini'}</span></div>
   </div><div id="plans" style="width:100%"></div>
   <p class="fine" style="margin-top:16px">Experts are simulated from their own published work. They haven’t reviewed or endorsed this app.${ADV() ? ' Advanced mode: you’ll see why each question is asked, every expert’s thinking, and every decision’s evidence.' : ''}</p></div></div>`;
   const tap = (id, f) => { const el = $(id); if (!el) return; el.onclick = f; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); f(); } }; };
   tap('#tNew', () => { if (!DEMO && AI.byok() && !AI.key() && !S.plan) return aiSettings(); if (S.plan) go('home'); else if (S.goal) go(S.frame ? (S.council ? (S.options ? 'options' : 'council') : 'read') : 'talk'); else { S = fresh(); go('talk'); } });
   tap('#tFresh', () => { save(); S = fresh(); go('talk'); });
-  tap('#tLib', () => go('library')); tap('#tAI', aiSettings);
+  tap('#tLib', () => go('library')); tap('#tAI', aiSettings); tap('#tFiles', filesSheet);
   listPlans();
 };
+/* the person's record: engine-style files (clients/<goal>/CONTEXT.md, plan.md, calendar/steps.json, log.md...) kept on this device */
+function diary(type, text) { try { window.TH_RECORD && TH_RECORD.log(S, type, text); } catch (e) {} }
+function filesSheet() {
+  const R = window.TH_RECORD, f = S.goal && R ? R.files(S) : {};
+  sheet(`<h2>Your files</h2><p class="soft">Everything TreeHouse knows about your goal is kept as plain files on this device: your profile, answers, council, plan, calendar and diary. Nothing is stored on a server.</p>
+  ${S.goal ? `<p class="small soft">${Object.keys(f).map(p => h(p.split('/').slice(2).join('/'))).join(' · ')}</p><button class="btn" id="dlRec">Download my files (.zip)</button>` : ''}
+  <label class="btn line" style="margin-top:10px;display:inline-flex">Load saved files<input type="file" id="upRec" accept=".zip" hidden></label>`);
+  if ($('#dlRec')) $('#dlRec').onclick = () => { R.download(S); toast('Saved to your downloads.'); };
+  $('#upRec').onchange = async e => { const file = e.target.files[0]; if (!file) return; try { const st = await R.upload(file); save(); S = st; save(); closeSheet(); toast('Your files are loaded.'); render(); } catch (err) { toast(err.message || 'That file couldn’t be read.'); } };
+}
 async function listPlans() {
   let items = [];
   if (db && uid) { try { const q = await db.collection('data/users/' + uid).get(); q.docs.forEach(d => { const x = d.data(); if (d.id !== S.id) items.push({ id: d.id, title: x.title, json: x.json }); }); } catch (e) {} }
@@ -339,14 +402,15 @@ const keyBox = (p = AI.provider()) => `<input id="apikey" type="password" autoco
 function aiSettings() {
   const cur = AI.provider(), byok = AI.byok(), locked = AI.inClaude();
   const list = byok ? Object.keys(KEYS) : CFG.providers;
-  sheet(`<h2>Which AI thinks for you</h2><p class="soft">${byok ? 'Connect your own key for Claude, ChatGPT or Gemini. Keys stay in this browser only and go straight to that AI. You pay them for what you use.' : 'The council, plan and guide work the same way with each one.'}</p>
+  sheet(`<h2>Which AI thinks for you</h2><p class="soft">${byok ? 'Connect your own key for Claude, ChatGPT, Gemini, or OpenRouter (one key for many other AIs). Keys stay in this browser only and go straight to that AI. You pay them for what you use.' : 'The council, plan and guide work the same way with each one.'}</p>
   <div class="opts">${list.map(p => { const on = byok && AI.key(p); return `<button class="opt ${p === cur ? 'on' : ''}" data-prov="${p}" ${locked && p !== 'claude' ? 'disabled style="opacity:.45"' : ''}><span class="ic">${icon(on ? 'check' : 'spark')}</span><span><b>${h(PROVIDERS[p])}</b><small>${locked && p !== 'claude' ? 'Inside Claude, only Claude' : byok ? (on ? (p === cur ? 'Connected · in use' : 'Connected · tap to use') : 'Not connected · tap to connect') : p === cur ? 'In use' : 'Tap to switch'}</small></span></button>`; }).join('')}</div>
   <div id="conn"></div>
-  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app runs on your Claude account. No key needed.' : byok ? 'Simplest: open TreeHouse inside Claude, where no key is needed.' : 'Switching starts with your next step.'}</p>`);
+  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app runs on your Claude account. No key needed.' : byok ? 'Simplest: open TreeHouse inside Claude, where no key is needed.' : 'Switching starts with your next step.'}</p>
+  <p class="fine" id="engLine">${engineLine()}</p>`);
   const connect = p => {
-    $('#conn').innerHTML = `<h3 style="margin-top:16px">Connect ${h(PROVIDERS[p])}</h3><p class="small soft"><a href="${KEYS[p].where}" target="_blank" rel="noopener">${h(KEYS[p].whereT)}</a>, then paste it here.</p>${keyBox(p)}<div class="row"><button class="btn sm" id="saveKey">Connect</button>${AI.key(p) ? '<button class="btn line sm" id="clearKey">Disconnect</button>' : ''}</div>`;
+    $('#conn').innerHTML = `<h3 style="margin-top:16px">Connect ${h(PROVIDERS[p])}</h3><p class="small soft"><a href="${KEYS[p].where}" target="_blank" rel="noopener">${h(KEYS[p].whereT)}</a>, then paste it here.</p>${keyBox(p)}${p === 'openrouter' ? `<label class="small soft" for="ormodel">Which AI to use. Leave it on Auto, or paste a model name from <a href="https://openrouter.ai/models" target="_blank" rel="noopener">their list</a>, like deepseek/deepseek-v4-pro.</label><input id="ormodel" spellcheck="false" autocomplete="off" value="${h(AI.orModel())}" style="width:100%;margin:6px 0 10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit">` : ''}<div class="row"><button class="btn sm" id="saveKey">Connect</button>${AI.key(p) ? '<button class="btn line sm" id="clearKey">Disconnect</button>' : ''}</div>`;
     $('#apikey').focus();
-    $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v, p); AI.setProvider(p); closeSheet(); toast(PROVIDERS[p] + ' connected'); render(); };
+    $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v, p); AI.setProvider(p); if ($('#ormodel')) { try { localStorage.setItem(OR_MODEL.store, $('#ormodel').value.trim() || OR_MODEL.auto); } catch (e) {} } closeSheet(); toast(PROVIDERS[p] + ' connected'); render(); };
     if ($('#clearKey')) $('#clearKey').onclick = () => { AI.setKey('', p); closeSheet(); toast(PROVIDERS[p] + ' disconnected'); render(); };
   };
   $$('[data-prov]').forEach(b => b.onclick = () => {
@@ -389,6 +453,25 @@ function undo() {
   FLOW.forEach((x, i) => { if (i >= p) { if (x.id) { delete S.asked[x.id]; delete S.a[x.id]; } if (x.call === 'diagnose') delete S.diag; if (x.call === 'frame') delete S.frame; if (x.call === 'intake' && i > p) delete S.intro; } });
   S.qi = p; save(); R.talk();
 }
+/* voice answers: the browser's own speech-to-text (Web Speech API; Chrome, Edge, Safari). The words appear in the box so the person can check them before sending. */
+const MIC = {
+  SR: window.SpeechRecognition || window.webkitSpeechRecognition,
+  get ok() { return !!this.SR; },
+  rec: null,
+  stop() { if (this.rec) { try { this.rec.stop(); } catch (e) {} } },
+  toggle(input, btn) {
+    if (this.rec) return this.stop();
+    const r = new this.SR(); this.rec = r;
+    r.lang = document.documentElement.lang && document.documentElement.lang !== 'en' ? document.documentElement.lang : (navigator.language || 'en-US');
+    r.interimResults = true; r.continuous = true;
+    const before = input.value.trim(); let done = '';
+    r.onresult = e => { let live = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) done += t; else live += t; } input.value = [before, (done + live).trim()].filter(Boolean).join(' '); };
+    r.onerror = e => { toast(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it in your browser to answer by voice.' : e.error === 'no-speech' ? 'I didn’t hear anything. Tap the mic and try again.' : 'Voice input stopped. You can type instead.'); };
+    r.onend = () => { this.rec = null; btn.classList.remove('on'); btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Answer by voice'); input.focus(); };
+    try { r.start(); btn.classList.add('on'); btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Stop listening'); toast('Listening… tap the mic again when you’re done.'); }
+    catch (e) { this.rec = null; toast('Voice input isn’t available here. You can type instead.'); }
+  }
+};
 function drawAnswer(q) {
   const el = $('#ans'); if (!el) return;
   const opts = q.opts ? q.opts() : [], multi = q.type === 'multi';
@@ -397,7 +480,7 @@ function drawAnswer(q) {
   if (q.type === 'days') body = `<div class="days">${[1, 2, 3, 4, 5, 6, 0].map(i => `<button data-d="${i}" aria-pressed="false">${DOW[i]}</button>`).join('')}</div><div class="row" style="margin-top:10px"><button class="btn line sm" id="varies">It changes week to week</button><span class="sp" style="flex:1"></span><button class="btn sm" id="ok" disabled>These days</button></div>`;
   else body = `<div class="opts">${opts.map((o, i) => `<button class="opt" data-o="${i}" style="animation-delay:${i * .06}s"><span class="ic">${icon(o[3] || 'spark')}</span><span><b>${h(o[1])}</b>${o[2] ? `<small>${h(o[2])}</small>` : ''}</span></button>`).join('')}</div>
     ${multi ? `<div class="row" style="margin-top:10px"><button class="btn line sm" id="none">None of these</button><span style="flex:1"></span><button class="btn sm" id="ok" disabled>Done</button></div>` : ''}
-    ${q.noOwn || multi ? '' : `<div class="own"><input id="own" placeholder="${h(q.ph || 'Or write your own…')}" aria-label="Write your own answer" enterkeyhint="send"><button class="send" id="send" aria-label="Send">${icon('send')}</button></div>`}
+    ${q.noOwn || multi ? '' : `<div class="own"><input id="own" placeholder="${h(q.ph || 'Or write your own…')}" aria-label="Write your own answer" enterkeyhint="send">${MIC.ok ? `<button class="send mic" id="mic" aria-label="Answer by voice" aria-pressed="false">${icon('mic')}</button>` : ''}<button class="send" id="send" aria-label="Send">${icon('send')}</button></div>`}
     ${q.id === 'horizon' ? `<div id="dt" style="display:none;margin-top:10px"><input type="date" id="date" min="${dkey(addD(today(), 1))}" aria-label="The date"><button class="btn sm" id="dok" style="margin-top:8px" disabled>That date</button></div>` : ''}`;
   el.innerHTML = head + body;
   if ($('#undo')) $('#undo').onclick = undo;
@@ -422,7 +505,8 @@ function drawAnswer(q) {
   });
   if ($('#date')) { $('#date').oninput = () => $('#dok').disabled = !$('#date').value; $('#dok').onclick = () => { S.a.horizon = { v: 'date', t: 'By ' + fmtDay($('#date').value), date: $('#date').value }; answer(q, 'date', 'By ' + fmtDay($('#date').value), null, true); }; }
   const own = $('#own');
-  if (own) { const send = () => { const v = own.value.trim(); if (v) answer(q, 'own', v); }; $('#send').onclick = send; own.onkeydown = e => { if (e.key === 'Enter') send(); }; if (q.id === 'goal') own.focus(); }
+  if (own && $('#mic')) $('#mic').onclick = () => MIC.toggle(own, $('#mic'));
+  if (own) { const send = () => { MIC.stop(); const v = own.value.trim(); if (v) answer(q, 'own', v); }; $('#send').onclick = send; own.onkeydown = e => { if (e.key === 'Enter') send(); }; if (q.id === 'goal') own.focus(); }
 }
 function answer(q, v, t, com, keep) {
   if (!keep) S.a[q.id] = { v, t }; if (com) S.a[q.id].com = com;
@@ -441,17 +525,8 @@ async function runCall(c) {
   const cv = $('#convo');
   cv.insertAdjacentHTML('beforeend', `<div class="turn g" id="typing">${guide('is-think')}<div class="bub typing"><i></i><i></i><i></i></div></div>`); scrollEnd();
   try {
-    if (c === 'intake') S.intro = await ask('intake', `You are the warm guide of a planning app, at the start of a conversation. Follow the Interview council's method: W. R. Miller (motivational interviewing: reflect before steering, evoke their own reasons), Krosnick (one idea per question; short, balanced, non-leading choices), Portigal (ask about the last real time), Andreas (fewest, best questions).
-${VOICE}
-Their words: """${S.goal}"""
-domain_qs: 1 to 3 questions, only ones whose answer would change what the topic experts recommend; skip anything their words already make clear (Andreas: fewest, best questions).
-Each question gets exactly 3 answer choices: a short title (2-5 words) plus an optional subline (max 6 words), realistic for this person and different from each other. Icons from: spark, leaf, steps, cal, clock, sun, moon, coffee, people, user, book, target, bolt, heart, shield, map, pencil, check, wave, run, money, home, chat, brain, question.
-Return only JSON:
-{"language":"ISO code","short_goal":"3-6 word label in their words","playback":"one warm sentence reflecting what they want, in their words, no advice","why_q":{"q":"one question asking what makes this matter to them now","opts":[{"t":"","s":"","icon":""}]},"now_q":{"q":"one question about the last real time they did or tried this, never 'how good are you'","opts":[{"t":"","s":"","icon":""}]},"stopped_q":{"q":"one question about what they tried before and what made it stop","opts":[{"t":"","s":"","icon":""}]},"domain_qs":[{"q":"one question the topic experts need answered to personalise WHAT to learn or do (e.g. current level in this field, the exact outcome or use case, tools or resources they already have)","why":"short: why the experts need it","opts":[{"t":"","s":"","icon":""}]}],"risk":["any of physical, mental, diet, minor, only if the goal truly touches it"],"needs_plan":true,"quick_answer":"only if this is a one-off question that needs no plan: a short direct answer; else empty"}`, 'default');
-    if (c === 'diagnose') S.diag = await ask('diagnose', `You are the warm guide of a planning app, near the end of the interview. ${VOICE}
-Person so far: ${profile()}
-Diagnose what most likely blocks them, with Michie's COM-B (capability: able to; opportunity: has the chance; motivation: wants to, incl. habit and emotion), Steel (task feels bad, payoff far, low belief), Wood (friction, missing cues) and Deming (look at the setup before the person).
-Return only JSON: {"reflection":"one or two warm sentences reflecting their story back in their words, no advice","blocks":[{"t":"short title in their words, max 6 words","s":"subline max 7 words","icon":"from: spark, leaf, steps, cal, clock, sun, moon, coffee, people, user, book, target, bolt, heart, shield, map, pencil, check, wave, run, money, home, chat, brain, question","com":"capability | opportunity | motivation"}]} with exactly 3 blocks, one per COM-B type unless their story clearly rules one out.`, 'default');
+    if (c === 'intake') S.intro = await ask('intake', P('intake', { their_words: (S.goal) }), 'default');
+    if (c === 'diagnose') S.diag = await ask('diagnose', P('diagnose', { person: (profile()) }), 'default');
     $('#typing')?.remove(); done();
   } catch (e) {
     $('#typing')?.remove();
@@ -463,20 +538,13 @@ Return only JSON: {"reflection":"one or two warm sentences reflecting their stor
 }
 
 /* ================= read: the bottleneck, in plain words ================= */
-const decisionShape = `{"decision":"what was decided, plain","job":"job id from the job map, or empty","members":["member names"],"systems":["named method or system"],"track_record":"its evidence in plain words","sureness":"strong evidence | promising | experiment"}`;
 async function frame() {
   S.step = 'read'; topbar();
   const L = loading(['Putting what you told me together…', 'Finding the one thing that matters most.', 'Writing a plan for the day it gets hard.']);
   L.feed('Michie: which of able / chance / want is missing?'); L.feed('Steel and Wood: what makes starting hard here?');
   try {
-    S.frame = await ask('frame', `You are the guide of a planning app, closing the interview. ${VOICE}
-${KIT}
-${EF}
-${VET}
-Person: ${profile()}
-Internally find the one obstacle that matters most (Rumelt's kernel), using COM-B (Michie), and one guiding policy. Pick the smallest change that fixes it. Then write for the person.
-Return only JSON: {"goal_sentence":"their goal in one sentence, their words","bottleneck":{"com":"capability | opportunity | motivation","statement":"what is really in the way, one plain sentence","evidence":"what in their answers points to it","confidence":3,"wrong_if":"what we'd see in 2 weeks if this read is wrong"},"if_then":"If [their likeliest stumble], then I [tiny restart]. First person.","baseline":"where they are now, from their own report, one line","starter":{"text":"one tiny, safe, physical first step for today, written out exactly","minutes":2,"anchor":"their anchor in plain words"},"horizon_days":56,"minutes":30,"rigor":2,"facts":["what they told us"],"assumptions":["what we are assuming"],"unknowns":["what we don't know yet"],"decisions":[${decisionShape}]}
-rigor: 1 for low stakes, 2 normal, 3 for health risk, money or a hard deadline. horizon_days and minutes: numbers from their answers. decisions: 2-3, covering the bottleneck read and the if-then.`, 'complex');
+    S.frame = await ask('frame', P('frame', { person: (profile()) }), 'complex');
+    diary('decision', 'Bottleneck read: ' + (S.frame?.bottleneck?.statement || ''));
     L.stop(); if (!S.rigor) S.rigor = S.frame.rigor || 2; save(); render();
   } catch (e) { L.stop(); fail(e, frame); }
 }
@@ -516,9 +584,6 @@ R.read = () => {
 const SEATS = ['practitioner', 'curriculum', 'behavior', 'evaluation', 'integration'];
 const libOf = ids => ids.map(id => byId[id]).filter(Boolean).map(m => `${m.id}: ${m.name}, ${m.seat}; systems: ${m.systems.join(', ')}${m.status ? ' (' + m.status + ')' : ''}`).join('\n');
 const BN = () => { const b = S.frame?.bottleneck || {}; return `Their #1 bottleneck (${b.com || 'unknown'}): ${b.statement || A('block') || 'not named yet'}. What points to it: ${b.evidence || A('block2') || ''}`; };
-const candShape = `{"name":"full real name","library_id":"id or null","known_for":"plain words","best_work":"title (year)","bottleneck_work":"their own published work on THIS person's exact bottleneck as it shows up in this field: title (year) and what it says, in plain words; empty if they have none","gates":{"fit":true,"corpus":true,"integrity":true,"top":true,"bottleneck":true},"scores":{"track":1,"fit":1,"depth":1},"evidence":"one dated line of track record"}`;
-const BN_GATE = `Bottleneck gate (pass/fail, the owner's hard rule): the person must have a decent amount of their own published work on THIS person's exact bottleneck as it shows up in this field (named in bottleneck_work). Being top in the field in general does not pass. If no candidate passes, say so; never stretch.`;
-const JOB_RULE = `Job rule (the owner's hard rule): every job has exactly one owner, the member whose seat decision clearly covers it. Only the owner works on that job; nobody else adds to it, even to agree. A member never does another member's job. If a job is not clearly anyone's role, it has no owner and a new specialist is found for it.`;
 const passes = c => c && ['fit', 'corpus', 'integrity', 'top', 'bottleneck'].every(g => c.gates?.[g]) && !!String(c.bottleneck_work || '').trim() && !(c.r2 && c.r2.bn <= 2);
 const tot = c => (c.scores?.track || 0) + (c.scores?.fit || 0) + (c.scores?.depth || 0) + (c.r2 ? c.r2.track + c.r2.fit + c.r2.depth + c.r2.bn : 0);
 /* keep the hire only if they pass every gate, incl. the bottleneck; else the best candidate who does; else none */
@@ -533,12 +598,7 @@ async function rate(list) {
   if (rigor() < 2 || !list.length) return;
   const names = list.map((s, i) => ({ seat: i, title: s.title, decision: s.decision, candidates: s.candidates.map(c => c.name) }));
   try {
-    const r2 = await ask('rater', `You are an independent second rater for expert hiring. You have not seen anyone else's scores. ${RUBRIC}
-Person: ${profile()}
-${BN()}
-For each seat, score every candidate 1-5 on track record, fit, source depth, and bn: how much of their own published work is about this person's exact bottleneck in this field (1 = none, 3 = a decent amount, 5 = it is their core work). If you don't recognise a person or doubt their work exists, give 1s and say so.
-Seats: ${JSON.stringify(names)}
-Return only JSON: {"seats":[{"seat":0,"scores":[{"name":"","track":1,"fit":1,"depth":1,"bn":1,"note":"one line"}]}]}`);
+    const r2 = await ask('rater', P('rater', { person: (profile()), bottleneck: (BN()), slot1: (JSON.stringify(names)) }));
     list.forEach((s, i) => { const o = r2?.seats?.find(x => x.seat === i) || r2?.seats?.[i]; s.candidates.forEach(c => { const m = o?.scores?.find(x => x.name === c.name); if (m) c.r2 = { ...m, bn: +m.bn || 1 }; }); });
   } catch (e) {}
 }
@@ -553,24 +613,7 @@ async function hire() {
   const L = loading(['Working out which experts you need…', 'Roles first: what has to be decided to get past what’s in your way.', 'Looking for the best person in the world for each one.', 'Each one must have real work on your exact bottleneck.', rigor() >= 2 ? 'A second, separate check on every score.' : 'Keeping it light: one careful check.', 'Giving every job exactly one owner.']);
   L.feed('Roles first, aimed at your bottleneck.'); L.feed('Scheduling, follow-through and interviewing experts work in the background.');
   try {
-    const r = await ask('hire', `You build a custom expert council for one person's goal. This council is the main value of the app.
-${RUBRIC}
-${BN_GATE}
-${KIT}
-Person: ${profile()}
-${BN()}
-Exactly 5 voting seats, all TOPIC experts for this goal: the people who know WHAT to learn or do, and HOW, in this field (for a goal like "AI automation" that means AI practitioners and teachers, not scheduling experts).
-Roles first: pick the 5 decisions in this field that most decide whether THIS person gets past their bottleneck and reaches the goal. Each seat must say how it attacks the bottleneck. Cover, where they matter: a world-top practitioner of this exact thing; how this skill is best learned (the field's best path, courses or curriculum); how progress in this field is measured; plus the field-specific decisions their situation needs.
-Each seat owns 2-4 concrete jobs in building this plan. No job may belong to two seats.
-Do NOT seat scheduling, habit, follow-through or interviewing experts: the Executive function, Planning, Interview and Writing councils always work in the background on every plan. Seat a library member only if the goal itself is in their field (e.g. a study-skills goal).
-Councils already hired in this project for some fields (still run the rubric; include them among the candidates when the goal is in their field):
-${LIB.rosters.map(r => `${r.name} (${r.field}; ${r.status}): ${r.seats.map(s => s[1] + ' (' + s[0] + ')').join(', ')}`).join('\n')}
-Library (use library_id when you seat one):
-${libOf(LIB.members.filter(m => !m.council.includes('safety')).map(m => m.id))}
-Use library ids for library members. Library candidates still need 3 candidates per seat, compared on the rubric.
-${S.intro?.risk?.length ? `This goal touches: ${S.intro.risk.join(', ')}. Set "advisor" to the safety reviewer id: joyner (exercise), britton (meditation), hall (food). Advisors don't vote.` : ''}
-Return only JSON:
-{"seats":[{"key":"short role id","title":"plain seat name a kid would get","decision":"the decision this seat owns","why_needed":"how this seat attacks their bottleneck, one sentence","jobs":["2-4 concrete jobs only this seat does"],"system":"best existing method for this decision","candidates":[${candShape}],"hired":0,"reason":"why this person is the world's best for this decision AND for this bottleneck, with their key work","runner_up_note":"why the runner-up lost"}],"advisor":null,"chair_note":"one sentence: how these five disagree usefully"}`, 'complex');
+    const r = await ask('hire', P('hire', { person: (profile()), bottleneck: (BN()), slot1: (LIB.rosters.map(r => `${r.name} (${r.field}; ${r.status}): ${r.seats.map(s => s[1] + ' (' + s[0] + ')').join(', ')}`).join('\n')), slot2: (libOf(LIB.members.filter(m => !m.council.includes('safety')).map(m => m.id))), slot3: (S.intro?.risk?.length ? `This goal touches: ${S.intro.risk.join(', ')}. Set "advisor" to the safety reviewer id: joyner (exercise), britton (meditation), hall (food). Advisors don't vote.` : '') }), 'complex');
     r.seats.forEach((s, i) => { s.key = 's' + i; s.jobs = s.jobs || []; });
     L.feed('First rater done.');
     await rate(r.seats); if (rigor() >= 2) L.feed('Second rater done.');
@@ -578,7 +621,7 @@ Return only JSON:
     if (gaps.length) {
       L.feed('Nobody passed the bottleneck check for ' + gaps.map(s => s.title).join(', ') + '. Looking again.');
       try {
-        const re = await ask('refill', `${RUBRIC}\n${BN_GATE}\nPerson: ${profile()}\n${BN()}\nFor each seat below, every candidate so far failed a gate, most often the bottleneck gate. Find 3 NEW real candidates per seat (not these: ${gaps.flatMap(s => s.candidates.map(c => c.name)).join(', ')}).\nSeats: ${JSON.stringify(gaps.map(s => ({ key: s.key, title: s.title, decision: s.decision, jobs: s.jobs })))}\nReturn only JSON: {"seats":[{"key":"","candidates":[${candShape}],"hired":0,"reason":"","runner_up_note":""}]}`, 'complex');
+        const re = await ask('refill', P('refill', { person: (profile()), bottleneck: (BN()), slot1: (gaps.flatMap(s => s.candidates.map(c => c.name)).join(', ')), slot2: (JSON.stringify(gaps.map(s => ({ key: s.key, title: s.title, decision: s.decision, jobs: s.jobs })))) }), 'complex');
         const fresh = gaps.map(s => { const n = re?.seats?.find(x => x.key === s.key); return n ? Object.assign(s, { candidates: n.candidates || [], hired: n.hired || 0, reason: n.reason || s.reason, runner_up_note: n.runner_up_note || '' }) : s; });
         await rate(fresh); gaps = fresh.filter(s => !pick(s));
       } catch (e) {}
@@ -595,14 +638,7 @@ const BGJOB = { ef: 'Executive function council', planning: 'Planning council', 
 async function assignJobs(r, L) {
   L?.feed('Giving every job exactly one owner.');
   const seatList = r.seats.map(s => ({ id: s.key, title: s.title, decision: s.decision, jobs: s.jobs, member: hiredOf(s).name }));
-  const m = await ask('jobs', `You are the council's dispatcher, checking the job map before any work starts. ${JOB_RULE}
-Person: ${profile()}
-${BN()}
-Seats: ${JSON.stringify(seatList)}
-Jobs that could not be staffed: ${JSON.stringify(r.open || [])}
-List every job needed to build this person's plan (6-10 topic jobs: what to learn or do, in which order, with which resources, how to check progress, the field-specific jobs their bottleneck needs). Then the background jobs, owned by: ef (follow-through, restarts after a miss), planning (when and how much), writing (wording for the person).
-owner = a seat id only if that job is clearly inside that seat's decision. If it is only loosely or partly theirs, or fits two seats equally, owner = null. Never stretch a seat to cover a job.
-Return only JSON: {"jobs":[{"job":"plain words, max 10 words","owner":"seat id | ef | planning | writing | null","why":"one line: why it is clearly theirs, or why no one fits"}]}`, 'complex');
+  const m = await ask('jobs', P('jobs', { person: (profile()), bottleneck: (BN()), slot1: (JSON.stringify(seatList)), slot2: (JSON.stringify(r.open || [])) }), 'complex');
   const ids = new Set(r.seats.map(s => s.key));
   r.jobs = (m?.jobs || []).map((j, i) => ({ id: 'j' + i, job: j.job, why: j.why || '', owner: ids.has(j.owner) || BGJOB[j.owner] ? j.owner : null }));
   r.specialists = r.specialists || [];
@@ -612,7 +648,7 @@ async function staff(r, open, L) {
   if (!open.length) return;
   L?.feed('No one on the council clearly owns: ' + open.map(j => j.job).join('; ') + '. Finding the right person.');
   try {
-    const sp = await ask('specialist', `${RUBRIC}\n${BN_GATE}\n${JOB_RULE}\nPerson: ${profile()}\n${BN()}\nThe council (do not reuse these people): ${r.seats.concat(r.specialists).map(s => hiredOf(s).name).join(', ')}\nThese jobs are not clearly anyone's role on the council. For each, hire one on-call specialist whose core work IS this job, with 3 real candidates. Specialists don't vote; they own only this job.\nJobs: ${JSON.stringify(open.map(j => ({ id: j.id, job: j.job })))}\nReturn only JSON: {"specialists":[{"job_id":"","title":"plain name for this job","decision":"the job, as a decision","why_needed":"how this job attacks their bottleneck, one sentence","system":"best existing method for this job","candidates":[${candShape}],"hired":0,"reason":"why this person is the world's best for this job and this bottleneck","runner_up_note":""}]}`, 'complex');
+    const sp = await ask('specialist', P('specialist', { person: (profile()), bottleneck: (BN()), slot1: (r.seats.concat(r.specialists).map(s => hiredOf(s).name).join(', ')), slot2: (JSON.stringify(open.map(j => ({ id: j.id, job: j.job })))) }), 'complex');
     const list = (sp?.specialists || []).filter(s => open.some(j => j.id === s.job_id));
     await rate(list);
     list.forEach(s => {
@@ -686,22 +722,7 @@ async function options() {
     const pos = [];
     const one = async (m, k) => {
       const Lb = m.lib ? byId[m.lib] : null;
-      const prompt = `Simulate how ${m.name} would approach this person's goal, applying only their published work${Lb ? `. Their systems: ${Lb.systems.join('; ')}. What their sources say: ${libPts(Lb)}` : ` (${m.known_for}; ${m.best_work})`}. This is an application of their work, not their words: never quote them or invent studies.
-Their seat: ${m.seat}. They own the decision: ${m.decision}
-${JOB_RULE}
-Their jobs, and the ONLY things they may speak to: ${m.jobs.join('; ')}.
-Do not comment on any other job, even to agree; other members own those. If their jobs depend on another job, say so in one short phrase and stop there.
-${BN()}
-Focus on WHAT to learn or do and HOW, for these jobs, aimed at the bottleneck. When and how much is handled separately by the Executive function and Planning councils.
-Person: ${profile()}
-${EF}
-${VET}
-Answer in plain text, exactly these five labelled lines, short:
-APPROACH: their best big-picture way to do their jobs for this goal, 2-3 plain sentences
-WATCH OUT: the one mistake they'd warn against
-CONFIDENCE: a number 1-5
-WOULD CHANGE MY MIND: what evidence would change it
-BASED ON: the work, method or source this rests on${Lb ? ' (from the list above)' : ''}, or "our application" if it's an extrapolation`;
+      const prompt = P('position', { slot1: (m.name), slot2: (Lb ? `. Their systems: ${Lb.systems.join('; ')}. What their sources say: ${libPts(Lb)}` : ` (${m.known_for}; ${m.best_work})`), slot3: (m.seat), slot4: (m.decision), slot5: (m.jobs.join('; ')), bottleneck: (BN()), person: (profile()), slot6: (Lb ? ' (from the list above)' : '') });
       const el = $('#tt' + k); if (el) el.textContent = '';
       const txt = await askText('position', prompt, ({ text }) => { const e = $('#tt' + k); if (e) { e.textContent = text; e.scrollTop = e.scrollHeight; } }, 'default');
       pos[k] = { name: m.name, seat: m.seat, jobs: m.jobs, ...parsePos(txt) };
@@ -713,24 +734,12 @@ BASED ON: the work, method or source this rests on${Lb ? ' (from the list above)
     if (rigor() >= 3) {
       L?.feed('Gary Klein’s premortem: imagining how this could fail.');
       if (adv) $('.think-grid').insertAdjacentHTML('beforeend', `<div class="thought" id="thc"><div class="member" style="margin-bottom:8px">${avatar('Gary Klein', 'sm')}<div><b>Gary Klein</b><div class="fine">Premortem: how could this fail?</div></div></div><div class="txt" id="ttc"></div></div>`);
-      critic = await askText('critic', `Run Gary Klein's premortem (prospective hindsight) on this person's goal. Imagine it is 3 months later and the attempt failed. ${VOICE}\nPerson: ${profile()}\nMember positions: ${JSON.stringify(pos)}\nList the 3 likeliest reasons it failed and one fix for each, plain text, short.`, ({ text }) => { const e = $('#ttc'); if (e) e.textContent = text; }, 'default');
+      critic = await askText('critic', P('premortem', { person: (profile()), positions: (JSON.stringify(pos)) }), ({ text }) => { const e = $('#ttc'); if (e) e.textContent = text; }, 'default');
       $('#thc')?.classList.add('done');
     }
     if (adv) { const w = $('#lw'); if (w) w.innerHTML = '<span>The chair is comparing…</span>'; }
     L?.feed('The chair is comparing positions.');
-    const r = await ask('options', `You are the neutral chair of an expert council. Members answered alone (below), each only on their own jobs. Weigh reasons and evidence, not headcount; keep a strong lone dissent.
-${JOB_RULE}
-Job map: ${JSON.stringify(jobMap())}
-Use each member's input only for the jobs they own. backers and dissent may name only owners of jobs the option touches. A job marked open is filled with the simplest well-tested default and marked experiment.
-${VOICE}
-${KIT}
-${EF}
-${VET}
-Person: ${profile()}
-Positions: ${JSON.stringify(pos)}
-${critic ? 'Premortem (Klein): ' + critic : ''}
-Write exactly 3 big-picture options that differ in WHAT they do and HOW (the topic approach), not just in timing; one must be the simplest one that could work. The schedule rules above are applied on top of whichever is chosen. Recommend the one that best fits THIS person's time, effort and bottleneck.
-Return only JSON: {"options":[{"name":"2-4 word name","icon":"from: spark, leaf, steps, cal, clock, sun, moon, coffee, people, user, book, target, bolt, heart, shield, map, pencil, check, wave, run, money, home, chat, brain","one_line":"what it is, one line","how":["3 short bullets: how a normal week looks"],"curve":[6 numbers 1-5: how demanding each sixth of the plan is],"good":"short","hard":"short","fits_because":"tie to their time, effort, days and bottleneck","backers":["member names"],"dissent":"who disagrees and why, or empty","vetted":${decisionShape}}],"recommended":0,"why_recommended":"one or two warm plain sentences","decisions":[${decisionShape}]}`, 'complex');
+    const r = await ask('options', P('options', { job_map: (JSON.stringify(jobMap())), person: (profile()), positions: (JSON.stringify(pos)), slot1: (critic ? 'Premortem (Klein): ' + critic : '') }), 'complex');
     L?.stop(); S.positions = pos; S.critic = critic; S.options = r; save(); render();
   } catch (e) { L?.stop(); fail(e, options); }
 }
@@ -762,7 +771,6 @@ R.options = () => {
 };
 
 /* ================= plan ================= */
-const planShape = `{"title":"short plan name","end_goal":"where this ends, their words","stages":[{"name":"plain name","days":14,"aim":"what changes in this stage","check":"one observable thing they can do to pass this stage (set in advance)","per_week":3,"per_day":1,"weekly":["one short target per week of this stage, max 5 words, showing the step up, e.g. 'Run 1 min × 6'"],"normal":{"minutes":15,"steps":["2-4 steps of one normal session"]},"minimum":{"minutes":5,"step":"the 5-minute version for bad days"},"actions":["one entry per session, in order: the exact action, first physical step written out"]}],"spare_days":1,"after_miss":"one warm sentence: what to do after a miss (no catch-up)","weekly_question":"one short weekly check question","resources":[{"title":"","type":"course | book | tool | community | practice","why":"one line","by":"member name"}],"review_trigger":"when we stop and rethink, e.g. 'two weeks in a row below the minimum'","assumptions":["what the plan assumes"],"unknowns":["what we'll learn as we go"],"decisions":[${decisionShape}]}`;
 const timeRules = () => { const d = horizonDays(), sc = scale(), n = Av('days') === 'varies' ? 7 : (Av('days') || []).length || 7; return `Total length: ${d} days (stages' "days" add up to ${d}). ${sc === 'day' ? 'Hours scale: use per_day for blocks each day, per_week = 7, and "weekly" holds one target per day.' : 'Use per_week; at most ' + Math.max(1, n - (n >= 3 ? 1 : 0)) + ' (they have ' + n + ' days and one stays spare). "weekly" has one entry per week of the stage.'} Minutes per session at most ${minutesCap()}, and about a fifth less in the first stage. 2-5 stages. Fill "actions" for the FIRST stage with one action per session; later stages get 3 example actions (broken down when reached). Structure dial: ${A('structure') || 'weekly menu'}.${d > 120 ? ' Long plan: 12-week cycles with a lighter review week.' : ''}`; };
 async function makePlan() {
   S.step = 'plan'; topbar();
@@ -770,23 +778,8 @@ async function makePlan() {
   const L = loading(['Turning your choice into a real plan…', 'Breaking it down, week by week.', 'Sizing every week for your real days, not your best ones.', 'Adding a 5-minute version for bad days.', 'Checking every decision has evidence behind it.'], members().map(m => m.name));
   L.feed('Planning council: weeks sized from your normal days (Flyvbjerg), ending with checks (McTighe).');
   try {
-    const p = await ask('plan', `You are the council's planner. Expand the chosen option into a realistic plan that climbs step by step to the goal. ${VOICE}
-${KIT}
-${EF}
-${VET}
-${timeRules()}
-Person: ${profile()}
-Chosen option: ${JSON.stringify(opt)}
-Member positions: ${JSON.stringify(S.positions || [])}
-${JOB_RULE}
-Job map: ${JSON.stringify(jobMap())}
-Each part of the plan comes only from the owner of its job. Every decision gives its job id; its members are that job's owner only.
-${A('safety') && A('safety') !== 'None of these' ? 'SAFETY: they reported: ' + A('safety') + '. Keep everything gentle and suggest a check with a professional before anything intense.' : ''}
-The content (what to learn or do each week, in which order, with which resources) comes from the topic council's positions. The Executive function and Planning rules decide when and how much, layered on top.
-resources: up to 5 real, well-known courses, books, tools or communities the topic members would point to. Name one only if you are confident it exists; otherwise describe the kind of resource instead of inventing a title.
-Each week repeats a small set of sessions that step up a little from the week before, so progress is visible. Every action can be started without deciding anything. Tie sessions to their anchor (${A('anchor')}). Move up only by passing each stage's check. decisions: 4-6. Topic decisions (what, how, which resources, the checks) are vetted by topic members; schedule decisions (dose, timing, after-miss rule) by Executive function or Planning members.
-Return only JSON: ${planShape}`, 'complex');
-    ownJobs(p); L.stop(); S.plan = p; S.start = dkey(addD(today(), 1)); S.view = { next: 'day', menu: 'week', detailed: 'month' }[Av('structure')] || 'journey'; save(); render();
+    const p = await ask('plan', P('plan', { time_rules: (timeRules()), person: (profile()), slot1: (JSON.stringify(opt)), slot2: (JSON.stringify(S.positions || [])), job_map: (JSON.stringify(jobMap())), slot3: (A('safety') && A('safety') !== 'None of these' ? 'SAFETY: they reported: ' + A('safety') + '. Keep everything gentle and suggest a check with a professional before anything intense.' : ''), slot4: (A('anchor')) }), 'complex');
+    ownJobs(p); L.stop(); S.plan = p; diary('decision', 'Plan made: ' + (p.title || '')); S.start = dkey(addD(today(), 1)); S.view = { next: 'day', menu: 'week', detailed: 'month' }[Av('structure')] || 'journey'; save(); render();
   } catch (e) { L.stop(); fail(e, makePlan); }
 }
 /* weeks for the journey: one entry per week (or per day on the hours scale) */
@@ -867,7 +860,7 @@ function ownJobs(p) {
 /* a change request goes only to the owner of the job it touches; if nobody owns it, find the right person first */
 async function routeChange(t, L) {
   if (!S.council?.jobs) return [];
-  const r = await ask('route', `${JOB_RULE}\nJob map: ${JSON.stringify(jobMap())}\nThe person asks: """${t}"""\nWhich jobs does this request touch? Use existing job ids when the request is clearly inside them. If it needs a job that is not on the map, describe it as a new job.\nReturn only JSON: {"jobs":["job ids"],"new_jobs":["plain words, max 10 words"]}`, 'default');
+  const r = await ask('route', P('route', { job_map: (JSON.stringify(jobMap())), request: (t) }), 'default');
   const ids = (r?.jobs || []).filter(id => S.council.jobs.some(j => j.id === id));
   const fresh = (r?.new_jobs || []).slice(0, 2).map((job, i) => ({ id: 'j' + (S.council.jobs.length + i), job, owner: null, why: 'added for a change you asked for' }));
   if (fresh.length) { S.council.jobs.push(...fresh); await staff(S.council, fresh, L); save(); }
@@ -879,8 +872,8 @@ async function tweak() {
   try {
     const hit = await routeChange(t, L);
     const who = hit.map(j => `${j.id} "${j.job}": ${ownerOf(j) || 'open, no one fits: use the simplest well-tested default and mark it experiment'}`).join('\n');
-    const p = await ask('plan', `Revise this plan as the person asks, keeping all the rules. ${VOICE}\n${KIT}\n${EF}\n${VET}\n${timeRules()}\n${JOB_RULE}\nJob map: ${JSON.stringify(jobMap())}\nJobs this request touches, and the only people who may change them:\n${who || 'none matched: change only what they asked, nothing else'}\nApply only each owner's published work to their job. Leave every other part of the plan exactly as it is.\nPerson: ${profile()}\nTheir request: """${t}"""\nCurrent plan: ${JSON.stringify(S.plan)}\nReturn only the full revised plan as JSON in the same shape: ${planShape}`, 'complex');
-    ownJobs(p); L.stop(); S.plan = p; save(); render(); toast(hit.length ? 'Done. Changed by ' + [...new Set(hit.map(ownerOf).filter(Boolean))].join(', ') + '.' : 'Done. Here’s the new version.');
+    const p = await ask('plan', P('revise', { time_rules: (timeRules()), job_map: (JSON.stringify(jobMap())), slot1: (who || 'none matched: change only what they asked, nothing else'), person: (profile()), request: (t), slot2: (JSON.stringify(S.plan)) }), 'complex');
+    ownJobs(p); L.stop(); S.plan = p; diary('change', 'Plan changed: ' + t); save(); render(); toast(hit.length ? 'Done. Changed by ' + [...new Set(hit.map(ownerOf).filter(Boolean))].join(', ') + '.' : 'Done. Here’s the new version.');
   }
   catch (e) { L.stop(); fail(e, () => render()); }
 }
@@ -981,7 +974,7 @@ R.home = () => {
   calendar(view);
   $$('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; save(); $$('[data-view]').forEach(x => x.classList.toggle('on', x === b)); calendar(S.view); });
   $('#schedSet').onclick = () => go('sched');
-  const mark = (v, e) => { S.log[nx.key] = v; save(); burst(e); toast(v === 'done' ? 'Done. Nice work.' : 'The small version counts. Nice.'); setTimeout(render, 700); };
+  const mark = (v, e) => { S.log[nx.key] = v; diary(v === 'done' ? 'win' : 'session', (v === 'done' ? 'Did: ' : 'Did the small version: ') + actionOf(nx)); save(); burst(e); toast(v === 'done' ? 'Done. Nice work.' : 'The small version counts. Nice.'); setTimeout(render, 700); };
   if (nx) { $('#done').onclick = e => mark('done', e); $('#min').onclick = e => mark('min', e); $('#go').onclick = () => timer(+st.normal?.minutes || 15, actionOf(nx), () => { S.log[nx.key] = 'done'; save(); render(); }); $('#why').onclick = whyThis; if ($('#exp')) $('#exp').onclick = () => expand(nx.si); }
   else $('#newg').onclick = () => { save(); S = fresh(); go('talk'); };
   if ($('#st0')) $('#st0').onclick = e => { S.log.starter = 'done'; save(); burst(e); setTimeout(render, 600); };
@@ -1019,7 +1012,7 @@ function kcard(s, t) {
     <div class="kf"><span class="datec ${s.date === t ? 'now' : ''}">${icon('cal')}${s.date === t ? 'Today' : h(fmtDay(s.date))}${S.sched?.time ? ' · ' + h(S.sched.time) : ''}</span><span class="row" style="gap:6px">${!v && s.flex && !past ? `<button class="kb" data-mv="${h(s.key)}" aria-label="Move to another day">${icon('move')}Move</button>` : ''}${!v && s.date <= t ? `<button class="kb dark" data-dn="${h(s.key)}">${icon('check')}Done</button>` : ''}</span></div></div>`;
 }
 function calWire(view) {
-  $$('#cal [data-dn]').forEach(b => b.onclick = e => { S.log[b.dataset.dn] = 'done'; save(); burst(e); toast('Done. Nice work.'); setTimeout(render, 600); });
+  $$('#cal [data-dn]').forEach(b => b.onclick = e => { S.log[b.dataset.dn] = 'done'; diary('win', 'Marked done: ' + b.dataset.dn); save(); burst(e); toast('Done. Nice work.'); setTimeout(render, 600); });
   $$('#cal [data-mv]').forEach(b => b.onclick = () => {
     const s = schedule().find(x => x.key === b.dataset.mv); if (!s) return; const t = dkey(today()), taken = new Set(schedule().filter(x => x.kind === 's' && x.key !== s.key).map(x => x.date));
     const opts = (s.wk || []).filter(k => k >= t);
@@ -1062,7 +1055,7 @@ async function expand(si, auto) {
   const st = S.plan.stages[si], count = schedule().filter(s => s.si === si && s.kind === 's').length;
   const L = auto ? null : loading(['Breaking this stage into daily steps…']);
   try {
-    const r = await ask('expand', `Break this stage of a plan into one concrete action per session, in order, each a small step up from the one before. ${VOICE}\n${EF}\nPerson: ${profile()}\nWhole plan: ${JSON.stringify({ title: S.plan.title, stages: S.plan.stages.map(s => ({ name: s.name, aim: s.aim, check: s.check, weekly: s.weekly })) })}\nStage to break down: ${JSON.stringify(st)}\nSessions in this stage: ${count}. The last few sessions practise the stage check.\nReturn only JSON: {"actions":["exactly ${count} actions, each starting with the first physical step"]}`, 'default');
+    const r = await ask('expand', P('expand', { person: (profile()), slot1: (JSON.stringify({ title: S.plan.title, stages: S.plan.stages.map(s => ({ name: s.name, aim: s.aim, check: s.check, weekly: s.weekly })) })), slot2: (JSON.stringify(st)), slot3: (count) }), 'default');
     L?.stop(); st.actions = r.actions; S.expanding = false; save(); render();
   } catch (e) { L?.stop(); S.expanding = false; if (!auto) fail(e, () => render()); }
 }
@@ -1098,14 +1091,8 @@ function chat() {
       $('#msgs').insertAdjacentHTML('beforeend', `<div class="turn g"><div class="bub" id="typing">…</div></div>`);
       try {
         const nx = nextUp();
-        const sys = `You are the person's guide in a planning app: a warm, honest counselor and main adviser. ${VOICE} About 80 words.
-Respond to feelings with motivational interviewing: notice the feeling, name it gently and check, make sense of it, then hand them the next move (they choose). Empower, never enable, never cold. No flattery. You're not their only support: ask about people in their life when it fits. You're not a therapist or doctor.
-Missed days: no catch-up, ever; offer the smallest next step.
-SAFETY: if they mention self-harm, suicide, abuse or crisis, stop all plan talk, respond with care, and urge them to contact local emergency services or a crisis line (US 988, UK/Ireland 116 123, findahelpline.com).
-Their plan: ${JSON.stringify({ goal: S.frame?.goal_sentence, bottleneck: S.frame?.bottleneck?.statement, if_then: S.frame?.if_then, next_action: nx ? actionOf(nx) : null, next_date: nx?.date, stage: nx ? S.plan.stages[nx.si].name : null, minimum: nx ? S.plan.stages[nx.si].minimum : null, after_miss: S.plan?.after_miss, council: members().map(m => m.name + ' (' + m.seat + ')'), who_does_what: jobMap() })}
-${JOB_RULE}
-When they ask about the content of their plan, answer from the work of the one member who owns that job and name them. If no one owns it, say honestly that it needs the right expert and offer to find one through "Change something" on the plan. Never answer it from another member's field.
-Reply in plain text only.`;
+        await ENG.ready;
+        const sys = P('guide', { record: (window.TH_RECORD ? TH_RECORD.profileText(S) + '\nRecent diary:\n' + (TH_RECORD.recent(S, 5) || 'none yet') : ''), slot1: (JSON.stringify({ goal: S.frame?.goal_sentence, bottleneck: S.frame?.bottleneck?.statement, if_then: S.frame?.if_then, next_action: nx ? actionOf(nx) : null, next_date: nx?.date, stage: nx ? S.plan.stages[nx.si].name : null, minimum: nx ? S.plan.stages[nx.si].minimum : null, after_miss: S.plan?.after_miss, council: members().map(m => m.name + ' (' + m.seat + ')'), who_does_what: jobMap() })) });
         const msgs = [{ role: 'user', content: sys + '\n\nThe conversation follows. Reply to the last message.' }, { role: 'assistant', content: 'Understood.' }, ...S.chat];
         let txt;
         if (DEMO) { await sleep(700); txt = 'That sounds like a tiring day. It makes sense the run felt huge. What if tomorrow is just shoes on and a 5-minute walk? You pick.'; }
@@ -1245,6 +1232,7 @@ async function runUpdate() {
 }
 
 /* ================= boot ================= */
+loadEngine().then(() => { const e = $('#engLine'); if (e) e.innerHTML = engineLine(); });
 $('#brand').innerHTML = guide() + '<span class="hide-m">TreeHouse</span>';
 $('#brand').onclick = () => go('lobby');
 $$('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
