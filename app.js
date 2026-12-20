@@ -50,6 +50,7 @@ function guide(cls = '') {
 
 /* ---------- small icon set for option cards ---------- */
 const IC = {
+  mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3M8 21h8',
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6', leaf: 'M5 19C5 10 11 5 20 4c0 9-5 15-14 15M5 19l7-7',
   steps: 'M4 20h5v-5h5v-5h5V5', cal: 'M4 6h16v14H4zM4 10h16M9 3v4M15 3v4', clock: 'M12 7v5l3 2M12 21a9 9 0 100-18 9 9 0 000 18z',
   sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5M12 17a5 5 0 100-10 5 5 0 000 10z',
@@ -80,17 +81,17 @@ function save() {
 }
 
 /* ================= method: the rules every AI call follows ================= */
-const VOICE = `How to write anything the person reads: like Feynman explaining to a bright kid, in the voice of a warm, calm counselor. Everyday words, one idea per sentence, practical first. No metaphors, no jargon, no flattery, no guilt, no pressure. Never use these words with them: crux, seat, phase, module, protocol, APPLICATION, GRADE, tier, deliberation, COM-B. Use their own words, and write in the language of their goal text.`;
-const EF = `Assume the person has executive dysfunction (it costs nothing to people who don't). Design rules from the Executive function council (Barkley, Gollwitzer, Steel, Wood, Michie) and Planning council (McTighe, Issurin, Ye, Flyvbjerg, Newport):
+let VOICE = `How to write anything the person reads: like Feynman explaining to a bright kid, in the voice of a warm, calm counselor. Everyday words, one idea per sentence, practical first. No metaphors, no jargon, no flattery, no guilt, no pressure. Never use these words with them: crux, seat, phase, module, protocol, APPLICATION, GRADE, tier, deliberation, COM-B. Use their own words, and write in the language of their goal text.`;
+let EF = `Assume the person has executive dysfunction (it costs nothing to people who don't). Design rules from the Executive function council (Barkley, Gollwitzer, Steel, Wood, Michie) and Planning council (McTighe, Issurin, Ye, Flyvbjerg, Newport):
 1. Plans that are too full are the top reason schedules fail (planning fallacy): size each week from what they really did, keep about a fifth free, start small, grow only after a good week (Flyvbjerg, McTighe).
 2. One miss turns into quitting: named spare days, never a catch-up pile, after a miss just do the next one, reward the return (Michie, Wood).
 3. Knowing is not doing: one next action, shown where it happens, with a visible timer (Barkley: help at the point of performance).
 4. Hang every session on something they already do, as an if-then (Gollwitzer: implementation intentions, d = .65 over 94 studies; Wood: stable cues).
 5. Unpleasant tasks with far payoff get put off: tiny physical first step, feedback the same day, main distraction removed first (Steel).
 Every session has a normal version and a 5-minute minimum version.`;
-const KIT = `Protocol Zero kit (the app's master method): build capability, not activity; move up only on evidence (a check passed), never on time alone; start from a real baseline and label self-report as self-report; three separate dials: effort, structure, rigor; make the smallest change that fixes the main bottleneck; keep facts, assumptions, proposals and unknowns apart; the person can change or stop anything at any time.`;
-const VET = `Vetting rule (the owner's hard rule): every decision is vetted by a named member (council or library), by a named established system or method, or both. Each rests on something with a strong track record in that domain; say what that track record is in plain words. Never invent studies, numbers or people; if unsure of a number, describe the evidence without one. If nothing with a track record supports a decision, mark sureness "experiment" and say how it will be tested.`;
-const RUBRIC = `Hiring rubric (the owner's hard rule, for every proposed member):
+let KIT = `Protocol Zero kit (the app's master method): build capability, not activity; move up only on evidence (a check passed), never on time alone; start from a real baseline and label self-report as self-report; three separate dials: effort, structure, rigor; make the smallest change that fixes the main bottleneck; keep facts, assumptions, proposals and unknowns apart; the person can change or stop anything at any time.`;
+let VET = `Vetting rule (the owner's hard rule): every decision is vetted by a named member (council or library), by a named established system or method, or both. Each rests on something with a strong track record in that domain; say what that track record is in plain words. Never invent studies, numbers or people; if unsure of a number, describe the evidence without one. If nothing with a track record supports a decision, mark sureness "experiment" and say how it will be tested.`;
+let RUBRIC = `Hiring rubric (the owner's hard rule, for every proposed member):
 - Roles before names. A seat exists only for a decision that can sink this goal.
 - First name the best existing method or system for that seat's decision, then look for whoever created it or best understands it.
 - 3 real candidates per seat. Gates (pass/fail): fit (their core work is this decision), corpus (5+ primary works in 2+ formats), integrity (no fabricated or retracted core work; conflicts disclosed), top (head to head with the strongest peers for this exact seat, they win or have a stated edge).
@@ -101,14 +102,48 @@ const libPts = L => L.p.map(x => x[0] + ` [${L.sources[x[1]]?.t || 'source'}]`).
 
 /* ================= AI provider layer ================= */
 const CFG = Object.assign({ endpoint: '/api/ai', providers: ['claude', 'openai', 'gemini'] }, window.GP_CONFIG || {});
-const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini' };
+const PROVIDERS = { claude: 'Claude', openai: 'ChatGPT', gemini: 'Gemini', openrouter: 'OpenRouter' };
+/* ================= protocol engine =================
+   The shared client rules live in the protocol engine repo (_shared/client/), not here.
+   At start the app fetches each file from the engine's main branch and uses the text under its "## Rule" heading.
+   The rule texts written above are the built-in copy, used only if the engine can't be reached. */
+const ENGINE = Object.assign({ repo: 'AeonChiron/protocol-engine', ref: 'main', dir: '_shared/client' }, CFG.engine || {});
+const ENGINE_FILES = { VOICE: 'voice.md', EF: 'executive-function.md', KIT: 'kit.md', VET: 'vetting.md', RUBRIC: 'hiring-rubric.md', BN_GATE: 'bottleneck-gate.md', JOB_RULE: 'jobs.md' };
+const SET_RULE = { VOICE: v => VOICE = v, EF: v => EF = v, KIT: v => KIT = v, VET: v => VET = v, RUBRIC: v => RUBRIC = v, BN_GATE: v => BN_GATE = v, JOB_RULE: v => JOB_RULE = v };
+const ENG = { state: 'loading', from: [], missing: [], ready: null };
+function ruleText(md) {
+  const t = String(md).replace(/\r\n/g, '\n'), i = t.indexOf('\n## Rule\n');
+  if (i < 0) return '';
+  const body = t.slice(i + 9), j = body.indexOf('\n## ');
+  return (j < 0 ? body : body.slice(0, j)).trim();
+}
+function loadEngine() {
+  const base = `https://raw.githubusercontent.com/${ENGINE.repo}/${ENGINE.ref}/${ENGINE.dir}/`;
+  const one = async ([name, file]) => {
+    try {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(base + file, { cache: 'no-cache', signal: ctl.signal }); clearTimeout(t);
+      const v = r.ok ? ruleText(await r.text()) : '';
+      if (v.length > 40) { SET_RULE[name](v); ENG.from.push(name); } else ENG.missing.push(name);
+    } catch (e) { ENG.missing.push(name); }
+  };
+  ENG.ready = Promise.all(Object.entries(ENGINE_FILES).map(one)).then(() => { ENG.state = ENG.missing.length ? (ENG.from.length ? 'partial' : 'built-in') : 'engine'; });
+  return ENG.ready;
+}
+const engineLine = () => ENG.state === 'engine' ? `Rules: loaded from the protocol engine (${h(ENGINE.repo)}, ${h(ENGINE.ref)}).`
+  : ENG.state === 'loading' ? 'Rules: loading from the protocol engine…'
+  : ENG.state === 'partial' ? `Rules: from the protocol engine, except ${h(ENG.missing.join(', '))} (built-in copy used).`
+  : 'Rules: the protocol engine couldn’t be reached, so the built-in copy is in use.';
 const JSON_ONLY = 'Reply with one JSON object only. No markdown, no code fences, no text before or after it.';
 /* each visitor's own key, per AI; kept only in this browser */
 const KEYS = {
   claude: { store: 'gp.anthropicKey', ph: 'sk-ant-...', where: 'https://platform.claude.com/docs/en/get-api-key', whereT: 'Get a Claude key' },
   openai: { store: 'gp.openaiKey', ph: 'sk-...', where: 'https://platform.openai.com/api-keys', whereT: 'Get a ChatGPT (OpenAI) key' },
-  gemini: { store: 'gp.geminiKey', ph: 'AIza...', where: 'https://aistudio.google.com/apikey', whereT: 'Get a Gemini key' }
+  gemini: { store: 'gp.geminiKey', ph: 'AIza...', where: 'https://aistudio.google.com/apikey', whereT: 'Get a Gemini key' },
+  // one key for many other AIs (DeepSeek, Mistral, Llama, Grok...); the person picks the model, or Auto lets OpenRouter choose
+  openrouter: { store: 'gp.openrouterKey', ph: 'sk-or-...', where: 'https://openrouter.ai/settings/keys', whereT: 'Get an OpenRouter key' }
 };
+const OR_MODEL = { store: 'gp.openrouterModel', auto: 'openrouter/auto' };
 const AI = {
   inClaude: () => !!sample,
   hosted: () => !sample && CFG.mode === 'server',
@@ -121,6 +156,7 @@ const AI = {
     const p = this.provider();
     if (p === 'openai') return this.openai(messages, tier, json);
     if (p === 'gemini') return this.gemini(messages, tier, json);
+    if (p === 'openrouter') return this.openrouter(messages, tier, json);
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': this.key(), 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
@@ -133,11 +169,25 @@ const AI = {
   },
   // ChatGPT and Gemini with the visitor's own key, straight from the browser. Model names match server.mjs; change both together.
   async openai(messages, tier, json) {
-    const r = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openai') },
-      body: JSON.stringify({ model: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.2-astra' }[tier] || 'gpt-6.2-sol', reasoning: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, input: [...(json ? [{ role: 'developer', content: JSON_ONLY }] : []), ...messages] }) });
+    const r = await this.reach('ChatGPT', 'https://api.openai.com/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openai') },
+      body: JSON.stringify({ model: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.3-astra' }[tier] || 'gpt-6.2-sol', reasoning: { effort: { quick: 'low', default: 'medium', complex: 'high' }[tier] || 'medium' }, input: [...(json ? [{ role: 'developer', content: JSON_ONLY }] : []), ...messages] }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
     return (d.output || []).flatMap(o => o.content || []).map(c => c.text || '').join('');
+  },
+  // OpenAI's error replies carry no browser-access header, so the browser reports them as a network failure
+  async reach(name, url, opts) {
+    try { return await fetch(url, opts); }
+    catch (e) { throw { code: navigator.onLine === false ? 'server_error' : 'bad_key', message: `Couldn’t reach ${name}. Most often the key is wrong or has no credit.` }; }
+  },
+  orModel() { try { return localStorage.getItem(OR_MODEL.store) || OR_MODEL.auto; } catch (e) { return OR_MODEL.auto; } },
+  async openrouter(messages, tier, json) {
+    const r = await this.reach('OpenRouter', 'https://openrouter.ai/api/v1/chat/completions', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.key('openrouter'), 'X-Title': 'TreeHouse', 'HTTP-Referer': location.origin },
+      body: JSON.stringify({ model: this.orModel(), messages: [...(json ? [{ role: 'system', content: JSON_ONLY }] : []), ...messages] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw { code: r.status === 401 ? 'bad_key' : r.status === 429 ? 'rate_limited' : 'server_error', message: d?.error?.message || r.statusText };
+    return d.choices?.[0]?.message?.content || '';
   },
   async gemini(messages, tier, json) {
     const m = { quick: 'gemini-3.8-flash', default: 'gemini-3.8-flash', complex: 'gemini-4-argon' }[tier] || 'gemini-3.8-flash';
@@ -176,6 +226,7 @@ function parseJSON(t) {
   throw { code: 'bad_json' };
 }
 async function ask(tag, prompt, tier = 'default') {
+  await ENG.ready;
   if (DEMO) { await sleep(1100); return structuredClone(DEMO_DATA[tag]); }
   let last;
   for (let i = 0; i < 2; i++) {
@@ -185,6 +236,7 @@ async function ask(tag, prompt, tier = 'default') {
   throw last;
 }
 async function askText(tag, prompt, onText, tier = 'default') {
+  await ENG.ready;
   if (DEMO) { const full = DEMO_TEXT[tag] || ''; for (let i = 20; i < full.length + 20; i += 14) { await sleep(45); onText && onText({ text: full.slice(0, i) }); } return full; }
   return AI.chat([{ role: 'user', content: prompt }], onText, tier);
 }
@@ -318,7 +370,7 @@ R.lobby = () => {
     <div class="tile" role="button" tabindex="0" id="tNew"><b>${inProg ? 'Continue: ' + h(S.intro?.short_goal || S.goal) : S.plan ? 'Go to my plan' : 'Start a new goal'}</b><span>${inProg ? 'Pick up where we left off' : S.plan ? h(S.plan.title) : 'About 5 minutes of easy questions'}</span></div>
     ${S.goal ? `<div class="tile" role="button" tabindex="0" id="tFresh"><b>A new goal</b><span>Your current plan stays saved</span></div>` : ''}
     <div class="tile" role="button" tabindex="0" id="tLib"><b>Expert library</b><span>${LIB.members.length} experts and the sources they’re built from</span></div>
-    <div class="tile" role="button" tabindex="0" id="tAI"><b>AI: ${h(PROVIDERS[AI.provider()])}</b><span>Claude, ChatGPT or Gemini</span></div>
+    <div class="tile" role="button" tabindex="0" id="tAI"><b>AI: ${h(PROVIDERS[AI.provider()])}</b><span>${AI.byok() ? 'Claude, ChatGPT, Gemini and more' : 'Claude, ChatGPT or Gemini'}</span></div>
   </div><div id="plans" style="width:100%"></div>
   <p class="fine" style="margin-top:16px">Experts are simulated from their own published work. They haven’t reviewed or endorsed this app.${ADV() ? ' Advanced mode: you’ll see why each question is asked, every expert’s thinking, and every decision’s evidence.' : ''}</p></div></div>`;
   const tap = (id, f) => { const el = $(id); if (!el) return; el.onclick = f; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); f(); } }; };
@@ -339,14 +391,15 @@ const keyBox = (p = AI.provider()) => `<input id="apikey" type="password" autoco
 function aiSettings() {
   const cur = AI.provider(), byok = AI.byok(), locked = AI.inClaude();
   const list = byok ? Object.keys(KEYS) : CFG.providers;
-  sheet(`<h2>Which AI thinks for you</h2><p class="soft">${byok ? 'Connect your own key for Claude, ChatGPT or Gemini. Keys stay in this browser only and go straight to that AI. You pay them for what you use.' : 'The council, plan and guide work the same way with each one.'}</p>
+  sheet(`<h2>Which AI thinks for you</h2><p class="soft">${byok ? 'Connect your own key for Claude, ChatGPT, Gemini, or OpenRouter (one key for many other AIs). Keys stay in this browser only and go straight to that AI. You pay them for what you use.' : 'The council, plan and guide work the same way with each one.'}</p>
   <div class="opts">${list.map(p => { const on = byok && AI.key(p); return `<button class="opt ${p === cur ? 'on' : ''}" data-prov="${p}" ${locked && p !== 'claude' ? 'disabled style="opacity:.45"' : ''}><span class="ic">${icon(on ? 'check' : 'spark')}</span><span><b>${h(PROVIDERS[p])}</b><small>${locked && p !== 'claude' ? 'Inside Claude, only Claude' : byok ? (on ? (p === cur ? 'Connected · in use' : 'Connected · tap to use') : 'Not connected · tap to connect') : p === cur ? 'In use' : 'Tap to switch'}</small></span></button>`; }).join('')}</div>
   <div id="conn"></div>
-  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app runs on your Claude account. No key needed.' : byok ? 'Simplest: open TreeHouse inside Claude, where no key is needed.' : 'Switching starts with your next step.'}</p>`);
+  <p class="fine" style="margin-top:12px">${AI.inClaude() ? 'Inside Claude, the app runs on your Claude account. No key needed.' : byok ? 'Simplest: open TreeHouse inside Claude, where no key is needed.' : 'Switching starts with your next step.'}</p>
+  <p class="fine" id="engLine">${engineLine()}</p>`);
   const connect = p => {
-    $('#conn').innerHTML = `<h3 style="margin-top:16px">Connect ${h(PROVIDERS[p])}</h3><p class="small soft"><a href="${KEYS[p].where}" target="_blank" rel="noopener">${h(KEYS[p].whereT)}</a>, then paste it here.</p>${keyBox(p)}<div class="row"><button class="btn sm" id="saveKey">Connect</button>${AI.key(p) ? '<button class="btn line sm" id="clearKey">Disconnect</button>' : ''}</div>`;
+    $('#conn').innerHTML = `<h3 style="margin-top:16px">Connect ${h(PROVIDERS[p])}</h3><p class="small soft"><a href="${KEYS[p].where}" target="_blank" rel="noopener">${h(KEYS[p].whereT)}</a>, then paste it here.</p>${keyBox(p)}${p === 'openrouter' ? `<label class="small soft" for="ormodel">Which AI to use. Leave it on Auto, or paste a model name from <a href="https://openrouter.ai/models" target="_blank" rel="noopener">their list</a>, like deepseek/deepseek-v4-pro.</label><input id="ormodel" spellcheck="false" autocomplete="off" value="${h(AI.orModel())}" style="width:100%;margin:6px 0 10px;padding:12px 14px;border-radius:12px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font:inherit">` : ''}<div class="row"><button class="btn sm" id="saveKey">Connect</button>${AI.key(p) ? '<button class="btn line sm" id="clearKey">Disconnect</button>' : ''}</div>`;
     $('#apikey').focus();
-    $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v, p); AI.setProvider(p); closeSheet(); toast(PROVIDERS[p] + ' connected'); render(); };
+    $('#saveKey').onclick = () => { const v = $('#apikey').value.trim(); if (!v) return toast('Paste your key first.'); AI.setKey(v, p); AI.setProvider(p); if ($('#ormodel')) { try { localStorage.setItem(OR_MODEL.store, $('#ormodel').value.trim() || OR_MODEL.auto); } catch (e) {} } closeSheet(); toast(PROVIDERS[p] + ' connected'); render(); };
     if ($('#clearKey')) $('#clearKey').onclick = () => { AI.setKey('', p); closeSheet(); toast(PROVIDERS[p] + ' disconnected'); render(); };
   };
   $$('[data-prov]').forEach(b => b.onclick = () => {
@@ -389,6 +442,25 @@ function undo() {
   FLOW.forEach((x, i) => { if (i >= p) { if (x.id) { delete S.asked[x.id]; delete S.a[x.id]; } if (x.call === 'diagnose') delete S.diag; if (x.call === 'frame') delete S.frame; if (x.call === 'intake' && i > p) delete S.intro; } });
   S.qi = p; save(); R.talk();
 }
+/* voice answers: the browser's own speech-to-text (Web Speech API; Chrome, Edge, Safari). The words appear in the box so the person can check them before sending. */
+const MIC = {
+  SR: window.SpeechRecognition || window.webkitSpeechRecognition,
+  get ok() { return !!this.SR; },
+  rec: null,
+  stop() { if (this.rec) { try { this.rec.stop(); } catch (e) {} } },
+  toggle(input, btn) {
+    if (this.rec) return this.stop();
+    const r = new this.SR(); this.rec = r;
+    r.lang = document.documentElement.lang && document.documentElement.lang !== 'en' ? document.documentElement.lang : (navigator.language || 'en-US');
+    r.interimResults = true; r.continuous = true;
+    const before = input.value.trim(); let done = '';
+    r.onresult = e => { let live = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) done += t; else live += t; } input.value = [before, (done + live).trim()].filter(Boolean).join(' '); };
+    r.onerror = e => { toast(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? 'The microphone is blocked. Allow it in your browser to answer by voice.' : e.error === 'no-speech' ? 'I didn’t hear anything. Tap the mic and try again.' : 'Voice input stopped. You can type instead.'); };
+    r.onend = () => { this.rec = null; btn.classList.remove('on'); btn.setAttribute('aria-pressed', 'false'); btn.setAttribute('aria-label', 'Answer by voice'); input.focus(); };
+    try { r.start(); btn.classList.add('on'); btn.setAttribute('aria-pressed', 'true'); btn.setAttribute('aria-label', 'Stop listening'); toast('Listening… tap the mic again when you’re done.'); }
+    catch (e) { this.rec = null; toast('Voice input isn’t available here. You can type instead.'); }
+  }
+};
 function drawAnswer(q) {
   const el = $('#ans'); if (!el) return;
   const opts = q.opts ? q.opts() : [], multi = q.type === 'multi';
@@ -397,7 +469,7 @@ function drawAnswer(q) {
   if (q.type === 'days') body = `<div class="days">${[1, 2, 3, 4, 5, 6, 0].map(i => `<button data-d="${i}" aria-pressed="false">${DOW[i]}</button>`).join('')}</div><div class="row" style="margin-top:10px"><button class="btn line sm" id="varies">It changes week to week</button><span class="sp" style="flex:1"></span><button class="btn sm" id="ok" disabled>These days</button></div>`;
   else body = `<div class="opts">${opts.map((o, i) => `<button class="opt" data-o="${i}" style="animation-delay:${i * .06}s"><span class="ic">${icon(o[3] || 'spark')}</span><span><b>${h(o[1])}</b>${o[2] ? `<small>${h(o[2])}</small>` : ''}</span></button>`).join('')}</div>
     ${multi ? `<div class="row" style="margin-top:10px"><button class="btn line sm" id="none">None of these</button><span style="flex:1"></span><button class="btn sm" id="ok" disabled>Done</button></div>` : ''}
-    ${q.noOwn || multi ? '' : `<div class="own"><input id="own" placeholder="${h(q.ph || 'Or write your own…')}" aria-label="Write your own answer" enterkeyhint="send"><button class="send" id="send" aria-label="Send">${icon('send')}</button></div>`}
+    ${q.noOwn || multi ? '' : `<div class="own"><input id="own" placeholder="${h(q.ph || 'Or write your own…')}" aria-label="Write your own answer" enterkeyhint="send">${MIC.ok ? `<button class="send mic" id="mic" aria-label="Answer by voice" aria-pressed="false">${icon('mic')}</button>` : ''}<button class="send" id="send" aria-label="Send">${icon('send')}</button></div>`}
     ${q.id === 'horizon' ? `<div id="dt" style="display:none;margin-top:10px"><input type="date" id="date" min="${dkey(addD(today(), 1))}" aria-label="The date"><button class="btn sm" id="dok" style="margin-top:8px" disabled>That date</button></div>` : ''}`;
   el.innerHTML = head + body;
   if ($('#undo')) $('#undo').onclick = undo;
@@ -422,7 +494,8 @@ function drawAnswer(q) {
   });
   if ($('#date')) { $('#date').oninput = () => $('#dok').disabled = !$('#date').value; $('#dok').onclick = () => { S.a.horizon = { v: 'date', t: 'By ' + fmtDay($('#date').value), date: $('#date').value }; answer(q, 'date', 'By ' + fmtDay($('#date').value), null, true); }; }
   const own = $('#own');
-  if (own) { const send = () => { const v = own.value.trim(); if (v) answer(q, 'own', v); }; $('#send').onclick = send; own.onkeydown = e => { if (e.key === 'Enter') send(); }; if (q.id === 'goal') own.focus(); }
+  if (own && $('#mic')) $('#mic').onclick = () => MIC.toggle(own, $('#mic'));
+  if (own) { const send = () => { MIC.stop(); const v = own.value.trim(); if (v) answer(q, 'own', v); }; $('#send').onclick = send; own.onkeydown = e => { if (e.key === 'Enter') send(); }; if (q.id === 'goal') own.focus(); }
 }
 function answer(q, v, t, com, keep) {
   if (!keep) S.a[q.id] = { v, t }; if (com) S.a[q.id].com = com;
@@ -517,8 +590,8 @@ const SEATS = ['practitioner', 'curriculum', 'behavior', 'evaluation', 'integrat
 const libOf = ids => ids.map(id => byId[id]).filter(Boolean).map(m => `${m.id}: ${m.name}, ${m.seat}; systems: ${m.systems.join(', ')}${m.status ? ' (' + m.status + ')' : ''}`).join('\n');
 const BN = () => { const b = S.frame?.bottleneck || {}; return `Their #1 bottleneck (${b.com || 'unknown'}): ${b.statement || A('block') || 'not named yet'}. What points to it: ${b.evidence || A('block2') || ''}`; };
 const candShape = `{"name":"full real name","library_id":"id or null","known_for":"plain words","best_work":"title (year)","bottleneck_work":"their own published work on THIS person's exact bottleneck as it shows up in this field: title (year) and what it says, in plain words; empty if they have none","gates":{"fit":true,"corpus":true,"integrity":true,"top":true,"bottleneck":true},"scores":{"track":1,"fit":1,"depth":1},"evidence":"one dated line of track record"}`;
-const BN_GATE = `Bottleneck gate (pass/fail, the owner's hard rule): the person must have a decent amount of their own published work on THIS person's exact bottleneck as it shows up in this field (named in bottleneck_work). Being top in the field in general does not pass. If no candidate passes, say so; never stretch.`;
-const JOB_RULE = `Job rule (the owner's hard rule): every job has exactly one owner, the member whose seat decision clearly covers it. Only the owner works on that job; nobody else adds to it, even to agree. A member never does another member's job. If a job is not clearly anyone's role, it has no owner and a new specialist is found for it.`;
+let BN_GATE = `Bottleneck gate (pass/fail, the owner's hard rule): the person must have a decent amount of their own published work on THIS person's exact bottleneck as it shows up in this field (named in bottleneck_work). Being top in the field in general does not pass. If no candidate passes, say so; never stretch.`;
+let JOB_RULE = `Job rule (the owner's hard rule): every job has exactly one owner, the member whose seat decision clearly covers it. Only the owner works on that job; nobody else adds to it, even to agree. A member never does another member's job. If a job is not clearly anyone's role, it has no owner and a new specialist is found for it.`;
 const passes = c => c && ['fit', 'corpus', 'integrity', 'top', 'bottleneck'].every(g => c.gates?.[g]) && !!String(c.bottleneck_work || '').trim() && !(c.r2 && c.r2.bn <= 2);
 const tot = c => (c.scores?.track || 0) + (c.scores?.fit || 0) + (c.scores?.depth || 0) + (c.r2 ? c.r2.track + c.r2.fit + c.r2.depth + c.r2.bn : 0);
 /* keep the hire only if they pass every gate, incl. the bottleneck; else the best candidate who does; else none */
@@ -1245,6 +1318,7 @@ async function runUpdate() {
 }
 
 /* ================= boot ================= */
+loadEngine().then(() => { const e = $('#engLine'); if (e) e.innerHTML = engineLine(); });
 $('#brand').innerHTML = guide() + '<span class="hide-m">TreeHouse</span>';
 $('#brand').onclick = () => go('lobby');
 $$('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));

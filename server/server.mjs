@@ -21,7 +21,7 @@ const PORT = Number(process.env.PORT || 8787);
 // their docs on 2026-12-07 and may change: override with env vars if a call says the model is unknown.
 const MODELS = {
   claude: { quick: 'claude-opus-5-5', default: 'claude-opus-5-5', complex: 'claude-opus-5-5' },
-  openai: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.2-astra' },
+  openai: { quick: 'gpt-6-luna', default: 'gpt-6.2-sol', complex: 'gpt-6.3-astra' },
   gemini: { quick: 'gemini-3.8-flash', default: 'gemini-3.8-flash', complex: 'gemini-4-argon' }
 };
 const model = (p, tier) => process.env[`${p.toUpperCase()}_MODEL_${tier.toUpperCase()}`] || MODELS[p][tier] || MODELS[p].default;

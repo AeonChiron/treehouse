@@ -25,7 +25,7 @@ Never put API keys in these files or commit them.
 
 The repo serves the app as a plain website through GitHub Pages (Settings, Pages, Branch: main, folder: root). A plain website can't keep a secret key, so each visitor connects their own AI key the first time. The key stays in their browser and is sent only to that AI company; they pay for their own use.
 
-- **Connect your own key:** tap Connect and paste a Claude, ChatGPT or Gemini API key. It is saved only in your browser.
+- **Connect your own key:** tap Connect and paste a Claude, ChatGPT, Gemini or OpenRouter API key (OpenRouter is one key for many other AIs, such as DeepSeek, Mistral or Llama). It is saved only in your browser.
 - **Update button:** it checks this repo's main branch for a newer version, so it only works while the repo is public.
 
 ## Put it online with your own key (Render)
