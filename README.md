@@ -4,6 +4,9 @@ TreeHouse helps someone reach a goal. It asks a few short questions, finds the r
 
 ## Files
 
+- **Instructions come from the protocol engine** ([AeonChiron/protocol-engine](https://github.com/AeonChiron/protocol-engine)). At start the app reads `stages/CONTEXT.md`, each stage's contract, and only the prompts and rules each contract names, live from the engine's `main` branch. `engine-copy.js` is a saved copy used only if GitHub can't be reached; rebuild it with `python3 -I tools/engine_copy.py ../protocol-engine` after engine changes.
+- `record.js`: the person's record as engine-style files (`clients/<goal>/CONTEXT.md`, answers, council, plan, `calendar/steps.json`, `log.md`), kept on their device. "My files" downloads or loads them as a .zip.
+
 - `index.html`, `app.js`, `library.js`, `config.js`: the app (plain HTML and JavaScript, no build step). `library.js` holds the built-in expert library.
 - `server/`: a small Node server for running the app on its own website. It serves the app and sends AI requests to Claude, ChatGPT or Gemini, so API keys stay on the server.
 
